@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -65,9 +66,13 @@ def _format_elements(items: list[dict]) -> list[str]:
     return lines
 
 
-def _safe_aria(root, limit: int = 8000) -> str:
+def _safe_aria(root, limit: int = 8000, timeout: int | None = None) -> str:
     try:
-        return (root.aria_snapshot() or "")[:limit]
+        try:
+            snap = root.aria_snapshot(timeout=timeout) if timeout is not None else root.aria_snapshot()
+        except TypeError:
+            snap = root.aria_snapshot()
+        return (snap or "")[:limit]
     except Exception:  # 老版本 Playwright 没有 aria_snapshot
         return ""
 
@@ -96,16 +101,24 @@ def _collect_frames(page) -> list[str]:
         if frame == page.main_frame or frame.is_detached():
             continue
         try:
-            if not frame.frame_element().is_visible():
+            el = frame.frame_element()
+            if not el.is_visible():
                 continue
-            body = frame.locator("body").first
-            items = body.evaluate(_COLLECT_JS)
+            box = el.bounding_box()
+            if not box or box["width"] < 10 or box["height"] < 10:
+                continue
         except Exception:
             continue
-        aria = _safe_aria(body, limit=3000)
-        if not items and not aria:
-            continue
         hint = _frame_selector(frame)
+        body = frame.locator("body").first
+        try:
+            items = body.evaluate(_COLLECT_JS, timeout=3000)
+        except Exception:
+            items = []
+        aria = _safe_aria(body, limit=3000, timeout=3000)
+        if not items and not aria:
+            out += ["", f"## iframe：{hint}（未抓到元素：可能仍在加载或受跨域/沙箱限制，可改用 caseflow dom -i 或 playwright codegen）"]
+            continue
         out += ["", f"## iframe：{hint}（需用 page.frame_locator('{hint}') 定位）"]
         out += _format_elements(items)
         if aria:
@@ -262,14 +275,28 @@ def context_args(name: str = "user") -> dict:
     return args
 
 
-def canvas_hash(locator) -> str:
-    """校验 `<canvas>` 可见且宽高 > 0 后返回画面哈希，用于验证图表切换选项后真实重绘。"""
-    locator.wait_for(state="visible")
+def canvas_hash(locator, *, stable_ms: int = 150, timeout_ms: int = 5000) -> str:
+    """校验 `<canvas>` 可见且宽高 > 0，等待动画静止（连续两帧哈希一致）后返回；超过 `timeout_ms` 仍在变动则返回最新帧哈希（兼容实时跳动图表）。"""
+    locator.wait_for(state="visible", timeout=timeout_ms)
     box = locator.bounding_box()
     if not box or box["width"] <= 0 or box["height"] <= 0:
         raise AssertionError("canvas 不可见或宽高为 0")
-    try:
-        raw = locator.evaluate("el => el.toDataURL('image/png')").encode("utf-8")
-    except Exception:  # 跨域画布等情况降级用截图计算
-        raw = locator.screenshot()
-    return hashlib.sha256(raw).hexdigest()
+
+    def _snap() -> str:
+        try:
+            raw = locator.evaluate("el => el.toDataURL('image/png')").encode("utf-8")
+        except Exception:  # 跨域画布等情况降级用截图计算
+            raw = locator.screenshot()
+        return hashlib.sha256(raw).hexdigest()
+
+    prev = _snap()
+    if stable_ms <= 0:
+        return prev
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while time.monotonic() < deadline:
+        locator.page.wait_for_timeout(stable_ms)
+        curr = _snap()
+        if curr == prev:
+            return curr
+        prev = curr
+    return prev

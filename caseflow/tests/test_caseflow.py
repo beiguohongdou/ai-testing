@@ -793,6 +793,8 @@ def test_extract_dom_pierces_shadow_dom_and_iframe(tmp_path):
         </script>
         <iframe name="pay-frame" width="300" height="100"
           srcdoc="<button data-test='iframe-btn' style='width:120px;height:32px;'>框内按钮</button>"></iframe>
+        <iframe name="empty-frame" width="200" height="80" srcdoc=""></iframe>
+        <iframe name="pixel-frame" style="width:1px;height:1px;border:0;" srcdoc=""></iframe>
         <iframe name="hidden-frame" style="display:none"
           srcdoc="<button data-test='hidden-iframe-btn'>隐藏按钮</button>"></iframe>
         </body></html>""",
@@ -803,6 +805,8 @@ def test_extract_dom_pierces_shadow_dom_and_iframe(tmp_path):
     assert 'data-test="shadow-btn"' in out and 'shadow="true"' in out
     assert 'iframe[name="pay-frame"]' in out and "frame_locator" in out
     assert 'data-test="iframe-btn"' in out
+    assert 'iframe[name="empty-frame"]' in out and "未抓到元素" in out
+    assert "pixel-frame" not in out
     assert "hidden-iframe-btn" not in out
 
 
@@ -812,17 +816,32 @@ def test_canvas_dom_and_redraw_hash(tmp_path):
     html.write_text(
         """<!doctype html><html><body>
         <canvas id="chart" data-test="sales-chart" width="200" height="100"></canvas>
-        <button id="switch" type="button" onclick="drawCircle()">切换</button>
+        <button id="switch" type="button" onclick="animateCircle()">切换</button>
+        <button id="loop" type="button" onclick="startLive()">实时</button>
         <script>
           const ctx = document.getElementById('chart').getContext('2d');
           ctx.fillStyle = '#0055ff';
           ctx.fillRect(10, 10, 80, 60);
-          function drawCircle() {
+          function animateCircle() {
+            const start = performance.now();
+            function step(now) {
+              const t = Math.min((now - start) / 250, 1);
+              ctx.clearRect(0, 0, 200, 100);
+              ctx.fillStyle = t < 1 ? '#ffcc00' : '#ff3300';
+              ctx.beginPath();
+              ctx.arc(40 + 60 * t, 50, 35, 0, Math.PI * 2);
+              ctx.fill();
+              if (t < 1) requestAnimationFrame(step);
+            }
+            requestAnimationFrame(step);
+          }
+          let tick = 0;
+          function startLive() {
+            tick += 1;
             ctx.clearRect(0, 0, 200, 100);
-            ctx.fillStyle = '#ff3300';
-            ctx.beginPath();
-            ctx.arc(100, 50, 35, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.fillStyle = '#22aa44';
+            ctx.fillRect(10 + (tick % 120), 20, 30, 30);
+            requestAnimationFrame(startLive);
           }
         </script></body></html>""",
         encoding="utf-8",
@@ -835,9 +854,12 @@ def test_canvas_dom_and_redraw_hash(tmp_path):
         page = browser.new_page()
         page.set_content(html.read_text(encoding="utf-8"), wait_until="load")
         chart = page.locator("#chart")
-        h1 = ui.canvas_hash(chart)
+        h1 = ui.canvas_hash(chart, stable_ms=0)
         page.locator("#switch").click()
         h2 = ui.canvas_hash(chart)
-        h3 = ui.canvas_hash(chart)
+        h3 = ui.canvas_hash(chart, stable_ms=0)
+        page.locator("#loop").click()
+        h_live = ui.canvas_hash(chart, stable_ms=80, timeout_ms=250)
         browser.close()
     assert len(h1) == 64 and h1 != h2 and h2 == h3
+    assert len(h_live) == 64
