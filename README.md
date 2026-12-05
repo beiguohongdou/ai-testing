@@ -19,11 +19,12 @@
 - **双轨分离**：单接口多参数边界走极简 YAML 数据驱动（支持 `base_json` + `drop`、`xfail` 实测校准、改完直接 `pytest` 无需编译）；复杂多步流与 Playwright UI 写原生可调试 Python；
 - **UI 提效底座**：`caseflow auth` 手动过验证码存多角色登录态（`page_as` 隔离）、`caseflow dom -i` 交互式抓瘦身 DOM（单页仅 **1～2.5k Token**）、失败自动留存全屏截图 + 去重后的控制台报错与失败接口；
 - **接口提效底座**：进程内按角色复用登录、兼容国内 `HTTP 200 + body.code` 响应信封、生产域名防呆锁、失败自动拼装脱敏 `curl` 复现命令、可选变异测试 `caseflow mutate` 专抓假绿；
+- **流水线日志降噪**：`caseflow analyze` 自动解析本地/目录/归档/URL/管道的 CI 失败日志（兼容 JUnit XML 与 GB18030），去重聚类并脱敏输出约 **1.5～4k Token** 的诊断包 `reports/ci_analysis.md`，方便直接交 AI 定性根因；
 - **文档永不过期**：`caseflow export` 反向扫描真正在跑的 YAML 与代码，1 秒导出最新 Excel（CSV）/ Markdown 用例表。
 
 ```text
 任意文档 / 抓包 ─▶ PROJECT_MAP 梳理依赖 ─▶ 提纲 + 选择题拍板 ─┬─▶ 单接口 YAML 数据驱动 ──┐
-                                                             ├─▶ 多步流原生 pytest ─────┼─▶ mutate 防假绿 & export 出表
+                                                             ├─▶ 多步流原生 pytest ─────┼─▶ guard / mutate / export / analyze
                                                              └─▶ 瘦身 DOM → PO + UI ────┘
 ```
 
@@ -47,6 +48,7 @@ pip install -e .
 验证安装：
 
 ```bash
+caseflow --version
 caseflow --help
 caseflow selftest
 ```
@@ -64,7 +66,7 @@ caseflow skill --print   # 网页版大模型 / 无客户端：直接输出规�
 
 ---
 
-## 二、 常用命令（9 项）
+## 二、 常用命令（10 项）
 
 | 命令 | 作用 |
 |---|---|
@@ -73,8 +75,9 @@ caseflow skill --print   # 网页版大模型 / 无客户端：直接输出规�
 | `caseflow auth <登录URL>` | 打开浏览器手动过验证码登录后按回车，保存 `.auth/<name>.json` 免登录跑 UI |
 | `caseflow dom <URL> [-o 页.md]` | 提取单页瘦身交互元素与无障碍树（约 1~2.5k Token），喂给 AI 写 Page Object |
 | `caseflow dom <起始URL> -i` | **交互式抓多页**：在浏览器里手动走完上游步骤，回终端输页面名并可顺手记「检查点备忘」，输入 `q` 退出 |
-| `caseflow guard` | 扫描 `git diff`，拦截擅自删改断言或私加 `skip/xfail`（人工确认后可加 `--allow` 放行） |
+| `caseflow guard` | 扫描 `git diff`（`tests/`、`pages/`、`data/`），拦截擅自删改断言、整文件删除或私加 `skip/xfail`（人工确认后可加 `--allow` 放行） |
 | `caseflow mutate [路径]` | 基线跑一次并本地回放篡改响应体/状态码/业务码，揪出假绿用例（支持 `--observe` / `--changed`） |
+| `caseflow analyze [目标]` | 拉取并聚类降噪 CI 失败日志（本地文件/目录/压缩包、URL、标准输入 `-` 或 `--latest`），输出脱敏诊断报告 `reports/ci_analysis.md` |
 | `caseflow export` | 反向扫描 `data/*.yaml` 和 `tests/**/test_*.py`，生成 `reports/用例表.csv`（Excel 直接打开）和 `用例表.md` |
 | `caseflow selftest` | 运行框架自身离线自检测试 |
 
@@ -87,7 +90,7 @@ caseflow skill --print   # 网页版大模型 / 无客户端：直接输出规�
 ```text
 your_project/
 ├── PROJECT_MAP.md      # 给 AI 看的项目地图：模块划分、上下游依赖矩阵、公共 fixture
-├── caseflow.yaml       # 项目配置：接口基址、登录方式、国内 code:0 信封、生产域名防呆锁
+├── caseflow.yaml       # 项目配置：接口基址、登录方式、国内 code:0 信封、生产域名防呆锁、CI 日志拉取配置
 ├── .env.example        # 环境变量模板（真实账号密码放本地 .env，已默认被 .gitignore 屏蔽）
 ├── conftest.py         # 挂载 caseflow.plugin（api / api_as 与 UI 失败诊断）及 page_as 多角色隔离
 ├── pytest.ini          # pytest 配置（开启 --import-mode=importlib 防跨目录同名冲突）
@@ -123,7 +126,7 @@ caseflow mutate tests/api # 验证接口断言区分力
 4. **双轨落地**：
    - **UI**：`caseflow auth` 存多角色登录态（用 `page_as("user")` 隔离干净 `page`）→ `caseflow dom -i` 抓真实瘦身 DOM → 生成 PO 与 Web-First 断言（前置造数与清脏数据优先调接口 `client()`）。
    - **接口**：单接口多参数写进 `data/*.yaml`（支持 `base_json` + `drop` 测必填缺失、`xfail` 探活、`xfail_strict` 标已知缺陷）；多步业务流写原生 pytest 调用 `client()` 与 `gen.*()`。
-5. **验收与出表**：每完成一个模块跑一次全量 `pytest` + `caseflow guard` + `caseflow mutate`（大项目可用 `--changed`），随时用 `caseflow export` 导出最新用例表。
+5. **验收、排错与出表**：每完成一个模块跑一次全量 `pytest` + `caseflow guard` + `caseflow mutate`（大项目可用 `--changed`），随时用 `caseflow export` 导出最新用例表；流水线跑挂时用 `caseflow analyze <日志/URL>`（或 `--latest`）生成脱敏聚类诊断包 `reports/ci_analysis.md` 交 AI 定位根因。
 
 ---
 
@@ -139,3 +142,5 @@ caseflow mutate tests/api # 验证接口断言区分力
    重新运行一次 `caseflow auth <登录URL>` 扫码/过验证码更新即可，无需改测试代码。
 5. **如何防止写请求误打到不含 `prod` 字样的真实生产域名？**  
    在 `caseflow.yaml` 的 `safety:` 下配置白名单 `allow_hosts: ["127.0.0.1", "localhost", "*.test.local"]`，非白名单域名一律拒发写请求。
+6. **内网 CI 失败日志需要登录或使用自签名证书，怎么用 `caseflow analyze`？**  
+   需浏览器登录的站点先跑 `caseflow auth <入口URL> --name ci` 保存登录态，再传 `--auth .auth/ci.json`；接口 Token、Basic Auth 或自签名证书可在 `caseflow.yaml` 的 `ci:` 段配置 `headers`、`basic_auth`、`verify_ssl: false`；每日固定拉取可配 `ci.fetcher`（及可选 `ci.login_hook`）后直接运行 `caseflow analyze --latest`。

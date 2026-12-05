@@ -3,404 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b1730" />
   <title>caseflow · AI 赋能测试框架路线图</title>
-  <style>
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      background: #e6ecf5;
-      font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-      color: #1e293b;
-      display: flex;
-      justify-content: center;
-      padding: 32px 16px;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    #poster {
-      width: 920px;
-      background: #f3f6fb;
-      border-radius: 20px;
-      padding: 36px 38px 30px;
-      box-shadow: 0 20px 50px rgba(15, 40, 84, 0.12);
-      border: 1px solid #dbe4f0;
-    }
-
-    /* 顶栏 */
-    .hero {
-      background: linear-gradient(135deg, #0f2854 0%, #1d4382 100%);
-      border-radius: 16px;
-      padding: 28px 32px;
-      color: #ffffff;
-      box-shadow: 0 10px 26px rgba(15, 40, 84, 0.22);
-      position: relative;
-      overflow: hidden;
-    }
-
-    .hero::after {
-      content: "";
-      position: absolute;
-      right: -40px;
-      top: -40px;
-      width: 220px;
-      height: 220px;
-      background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0) 70%);
-      pointer-events: none;
-    }
-
-    .hero-tag {
-      display: inline-block;
-      font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.6px;
-      color: #bfdbfe;
-      background: rgba(255, 255, 255, 0.12);
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      padding: 4px 12px;
-      border-radius: 999px;
-      margin-bottom: 12px;
-    }
-
-    .hero h1 {
-      font-size: 32px;
-      font-weight: 800;
-      letter-spacing: 0.5px;
-      margin-bottom: 8px;
-      line-height: 1.25;
-    }
-
-    .hero p {
-      font-size: 15px;
-      color: #dbeafe;
-      line-height: 1.5;
-    }
-
-    /* 阶段块 */
-    .stage {
-      margin-top: 24px;
-    }
-
-    .stage-header {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 12px;
-    }
-
-    .stage-badge {
-      background: #ffffff;
-      color: #1d4382;
-      border: 1px solid #cbd5e1;
-      font-size: 12px;
-      font-weight: 700;
-      padding: 3px 10px;
-      border-radius: 6px;
-      white-space: nowrap;
-    }
-
-    .stage-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: #0f2854;
-    }
-
-    .stage-sub {
-      font-size: 13px;
-      color: #64748b;
-      font-weight: 500;
-    }
-
-    /* 卡片 */
-    .card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 16px 20px;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-    }
-
-    .step-card {
-      display: flex;
-      align-items: flex-start;
-      gap: 16px;
-    }
-
-    .step-num {
-      flex-shrink: 0;
-      min-width: 40px;
-      height: 36px;
-      padding: 0 8px;
-      border-radius: 9px;
-      background: #eef4ff;
-      color: #1d4ed8;
-      border: 1px solid #dbeafe;
-      font-size: 14px;
-      font-weight: 800;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-top: 2px;
-    }
-
-    .step-body {
-      flex: 1;
-      min-width: 0;
-    }
-
-    .step-title-row {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
-
-    .step-title {
-      font-size: 16px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-
-    .pill {
-      font-size: 11.5px;
-      font-weight: 600;
-      color: #1e40af;
-      background: #eff6ff;
-      border: 1px solid #dbeafe;
-      padding: 2px 8px;
-      border-radius: 6px;
-    }
-
-    .pill.mono {
-      font-family: Consolas, "Courier New", monospace;
-      color: #334155;
-      background: #f1f5f9;
-      border-color: #e2e8f0;
-    }
-
-    .step-desc {
-      font-size: 13.5px;
-      color: #475569;
-      line-height: 1.6;
-    }
-
-    .step-desc code {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12.5px;
-      background: #f1f5f9;
-      color: #0f2854;
-      padding: 1px 5px;
-      border-radius: 4px;
-      border: 1px solid #e2e8f0;
-    }
-
-    /* 箭头连接线 */
-    .flow-arrow {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 0 6px 22px;
-      color: #64748b;
-      font-size: 12.5px;
-    }
-
-    .flow-arrow .arrow-sym {
-      color: #2563eb;
-      font-weight: 700;
-      font-size: 14px;
-    }
-
-    /* 双列轨道 */
-    .two-col {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-    }
-
-    .track-card {
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-top: 3px solid #1d4382;
-      border-radius: 12px;
-      padding: 16px 18px;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .track-card.api-track {
-      border-top-color: #0284c7;
-    }
-
-    .track-head {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .track-num {
-      padding: 3px 9px;
-      border-radius: 7px;
-      background: #eef4ff;
-      color: #1d4ed8;
-      border: 1px solid #dbeafe;
-      font-size: 12.5px;
-      font-weight: 800;
-    }
-
-    .track-card.api-track .track-num {
-      background: #ecfeff;
-      color: #0369a1;
-      border-color: #bae6fd;
-    }
-
-    .track-title {
-      font-size: 15.5px;
-      font-weight: 700;
-      color: #0f172a;
-    }
-
-    .track-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-
-    .track-list li {
-      font-size: 13px;
-      color: #475569;
-      line-height: 1.55;
-      padding-left: 14px;
-      position: relative;
-    }
-
-    .track-list li::before {
-      content: "•";
-      position: absolute;
-      left: 0;
-      top: 0;
-      color: #2563eb;
-      font-weight: 700;
-    }
-
-    .track-list code {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12px;
-      background: #f1f5f9;
-      color: #0f2854;
-      padding: 1px 4px;
-      border-radius: 4px;
-      border: 1px solid #e2e8f0;
-    }
-
-    /* 结果分流双列 */
-    .outcome-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      margin-top: 20px;
-    }
-
-    .outcome-box {
-      border-radius: 12px;
-      padding: 14px 18px;
-      border: 1px solid;
-    }
-
-    .outcome-pass {
-      background: #f0fdf4;
-      border-color: #bbf7d0;
-    }
-
-    .outcome-pass h4 {
-      color: #15803d;
-      font-size: 14.5px;
-      font-weight: 700;
-      margin-bottom: 5px;
-    }
-
-    .outcome-pass p {
-      color: #166534;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-
-    .outcome-fail {
-      background: #fffbeb;
-      border-color: #fde68a;
-    }
-
-    .outcome-fail h4 {
-      color: #b45309;
-      font-size: 14.5px;
-      font-weight: 700;
-      margin-bottom: 5px;
-    }
-
-    .outcome-fail p {
-      color: #92400e;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-
-    .outcome-box code {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12px;
-      background: rgba(255, 255, 255, 0.7);
-      padding: 1px 4px;
-      border-radius: 4px;
-    }
-
-    /* 底部红线提示 */
-    .guard-bar {
-      margin-top: 14px;
-      background: #ffffff;
-      border: 1px dashed #cbd5e1;
-      border-radius: 10px;
-      padding: 11px 16px;
-      font-size: 13px;
-      color: #334155;
-      line-height: 1.5;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .guard-bar strong {
-      color: #0f2854;
-    }
-
-    .guard-bar code {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: 12px;
-      background: #f1f5f9;
-      padding: 1px 4px;
-      border-radius: 4px;
-    }
-
-    /* 页脚 */
-    .footer {
-      margin-top: 18px;
-      padding-top: 12px;
-      border-top: 1px solid #dbe4f0;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 12.5px;
-      color: #64748b;
-    }
-
-    .footer .stack strong {
-      color: #334155;
-      margin-right: 8px;
-    }
-  </style>
+  <link rel="stylesheet" href="caseflow_roadmap.css" />
 </head>
 <body>
   <div id="poster">
@@ -473,7 +78,7 @@
           <ul class="track-list">
             <li><strong>多角色登录隔离</strong>：<code>caseflow auth</code> 过验证码存 <code>.auth/*.json</code>，通过 <code>page_as</code> 隔离会话。</li>
             <li><strong>瘦身 DOM + 检查点</strong>：<code>caseflow dom -i</code> 手动走完前置状态抓取 1～2.5k Token 骨架，顺手记下「检查点备忘」。</li>
-            <li><strong>反脆弱与造数</strong>：按真实 DOM 写 PO 与 Web-First 断言；前置造数优先调接口 <code>client()</code>。</li>
+            <li><strong>瘦身 PO 与造数</strong>：按真实 DOM 写 PO 与 Web-First 断言（禁套娃、定位器归 Page）；前置造数优先调 <code>client()</code>。</li>
           </ul>
         </div>
 
@@ -512,7 +117,7 @@
             <span class="pill mono">caseflow guard</span>
           </div>
           <p class="step-desc">
-            自动扫描 <code>git diff</code> 中对 <code>tests/</code> 与 <code>data/</code> 的修改，强力拦截擅自删减 <code>assert/expect</code>、改弱 YAML 预期或私加 <code>skip/xfail</code> 的作弊行为，人工确认后方可 <code>--allow</code> 放行。
+            自动扫描 <code>git diff</code> 中对 <code>tests/</code>、<code>pages/</code> 与 <code>data/</code> 的修改，强力拦截擅自删改 <code>assert/expect</code>、整文件删除、改弱 YAML 预期或私加 <code>skip/xfail</code>，人工确认后方可 <code>--allow</code> 放行。
           </p>
         </div>
       </div>
@@ -538,16 +143,31 @@
         <span class="arrow-sym">↓</span>
       </div>
 
-      <div class="card step-card">
-        <div class="step-num">06</div>
-        <div class="step-body">
-          <div class="step-title-row">
-            <span class="step-title">证据排查与反向出表</span>
-            <span class="pill mono">plugin · caseflow export</span>
+      <div class="two-col">
+        <div class="track-card">
+          <div class="track-head">
+            <span class="track-num">06A</span>
+            <span class="track-title">本机证据与反向出表</span>
+            <span class="pill mono">plugin · export</span>
           </div>
-          <p class="step-desc">
-            UI 失败自动留存全屏截图 + 去重控制台报错 + HTTP ≥ 400 请求到 <code>reports/ui/</code>；接口失败自动生成脱敏 <code>curl</code> 复现命令；<code>caseflow export</code> 1 秒导出最新 Excel/Markdown 用例表。
-          </p>
+          <ul class="track-list">
+            <li><strong>UI 失败证据包</strong>：自动留存全屏截图 + 去重控制台报错 + <span style="white-space:nowrap">HTTP ≥ 400</span> 请求到 <code>reports/ui/</code>。</li>
+            <li><strong>接口一键复现</strong>：接口断言失败自动拼装脱敏 <code>curl</code> 命令，直接复制复现。</li>
+            <li><strong>文档永不过期</strong>：<code>caseflow export</code> 反向扫描代码与 YAML，1 秒导出最新 Excel / Markdown 用例表。</li>
+          </ul>
+        </div>
+
+        <div class="track-card api-track">
+          <div class="track-head">
+            <span class="track-num">06B</span>
+            <span class="track-title">CI 流水线日志分析</span>
+            <span class="pill mono">caseflow analyze</span>
+          </div>
+          <ul class="track-list">
+            <li><strong>多源日志拉取</strong>：支持本地文件/目录/归档、URL（<code>--auth</code> / <code>ci:</code> 配置）、管道与 <code>--latest</code> 自动获取。</li>
+            <li><strong>聚簇降噪脱敏</strong>：优先合并 JUnit XML 防重复计数，保头保尾折叠堆栈，输出 1.5～4k Token <code>reports/ci_analysis.md</code>。</li>
+            <li><strong>五段式定性根因</strong>：直接交 AI 区分环境 / 真 Bug / 测试脚本 / 鉴权问题并输出优先级建议。</li>
+          </ul>
         </div>
       </div>
     </div>
@@ -560,15 +180,7 @@
       </div>
       <div class="outcome-box outcome-fail">
         <h4>! 失败或未执行 · 先查根因</h4>
-        <p>先跑 <code>pytest -m smoke</code> 排环境，再看本机诊断包区分环境 / 数据 / 真 Bug（标 <code>xfail_strict</code>）或脚本问题。</p>
-      </div>
-    </div>
-
-    <!-- 底部红线 -->
-    <div class="guard-bar">
-      <span>↻</span>
-      <div>
-        <strong>核心铁律：</strong>只有确认是脚本问题才改代码；严禁删减断言凑绿灯；涉及下单/扣款等<strong>写入类用例禁止盲目自动重跑</strong>（<code>--reruns</code>），写入结果不明时停机核查。
+        <p>先跑 <code>pytest -m smoke</code> 排环境，再看本机诊断包或 <code>analyze</code> 报告，区分环境 / 数据 / 真 Bug（<code>xfail_strict</code>）或脚本问题。</p>
       </div>
     </div>
 
@@ -577,7 +189,7 @@
       <div class="stack">
         <strong>技术栈</strong> Python · pytest · Playwright · YAML
       </div>
-      <div>caseflow v3.0</div>
+      <div>caseflow v3.1</div>
     </div>
   </div>
 </body>
