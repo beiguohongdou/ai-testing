@@ -33,4 +33,5 @@ description: caseflow v3 个人测试提效工作流：需求/接口文档/抓�
 5. **Step 4 · 排错、门禁校验与出表**（详规见 [debug-guide.md](references/debug-guide.md)）：
    - 严禁为凑绿灯擅自放宽或删掉 `assert` / `expect`；
    - 修错后跑 `caseflow guard` 防篡改校验 + `caseflow mutate`（大项目可用 `--changed`，老项目可用 `--observe`）防假绿；
+   - 流水线运行失败时，跑 `caseflow analyze <日志/URL>`（或 `--latest`）生成脱敏聚类诊断包 `reports/ci_analysis.md`，按 5 段式根因框架输出排查报告；
    - 建议新开干净会话对 `git diff` + `reports/` 做一次独立复核，最后 `caseflow export` 导出最新用例表。

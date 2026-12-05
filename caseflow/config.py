@@ -105,6 +105,15 @@ DEFAULTS: dict[str, Any] = {
         "headers": ["authorization", "cookie", "x-api-key", "x-token", "token"],
         "fields": ["password", "pwd", "passwd", "secret", "token", "access_token", "refresh_token"],
     },
+    "ci": {
+        "fetcher": None,      # "模块:函数"，如 utils.ci_fetcher:fetch_latest
+        "login_hook": None,   # "模块:函数"，登录态失效时自动刷新 .auth/ci.json（最多重试 1 次）
+        "auth": None,         # 缺省时回退 ui.auth_dir / ci.json
+        "headers": {},        # 拉取日志 URL 的附加请求头，支持 ${ENV_NAME}
+        "basic_auth": None,   # {user: "${CI_USER}", password: "${CI_PASSWORD}"}
+        "verify_ssl": True,   # 内网自签名证书可设为 false
+        "timeout": 30,
+    },
 }
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import importlib
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from caseflow import config, data, export, guard, mutate, plugin, runtime, scaffold, skill, ui
+from caseflow import analyze, config, data, export, guard, mutate, plugin, runtime, scaffold, skill, ui
 from caseflow.config import ConfigError, env, setting
 from caseflow.runtime import Client, Resp, client, diff_response, dig, fill, gen, on_fail, to_curl
 
@@ -863,3 +864,354 @@ def test_canvas_dom_and_redraw_hash(tmp_path):
         browser.close()
     assert len(h1) == 64 and h1 != h2 and h2 == h3
     assert len(h_live) == 64
+
+
+def test_guard_pages_import_and_deleted_file(tmp_path):
+    diff = """diff --git a/pages/order_page.py b/pages/order_page.py
+--- a/pages/order_page.py
++++ b/pages/order_page.py
+@@ -1,4 +1,4 @@
+-from playwright.sync_api import Page, expect
++from playwright.sync_api import expect
+-        expect(self.total).to_have_text("100")
++    @pytest.mark.xfail(reason="todo")
+diff --git a/tests/ui/test_old.py b/tests/ui/test_old.py
+--- a/tests/ui/test_old.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-def test_removed():
+-    assert 1 == 1
+"""
+    findings = guard.scan_diff(diff)
+    assert len(findings) == 3
+    assert any("pages/order_page.py" in f and "[DEL-ASSERT]" in f for f in findings)
+    assert any("pages/order_page.py" in f and "[ADD-SKIP]" in f for f in findings)
+    assert any("tests/ui/test_old.py" in f and "[DEL-ASSERT]" in f for f in findings)
+    assert not any("import Page, expect" in f for f in findings)
+
+
+def test_analyze_junit_xml_cluster_compact_redact_and_source(demo_proj, monkeypatch, capsys):
+    import zipfile
+
+    root, _, _ = demo_proj
+    raw_cfg = (root / "caseflow.yaml").read_text(encoding="utf-8")
+    # 故意引用未配置的 ${UNSET_CI_TOKEN}，验证本地模式按需读取子键不会崩溃
+    (root / "caseflow.yaml").write_text(
+        raw_cfg + '\nci:\n  headers:\n    PRIVATE-TOKEN: "${UNSET_CI_TOKEN}"\n',
+        encoding="utf-8",
+    )
+    config.reset()
+
+    (root / "tests" / "api").mkdir(parents=True, exist_ok=True)
+    src = root / "tests" / "api" / "test_orders.py"
+    src.write_text(
+        "\n".join(["# line"] * 11 + ['def test_order_1():', '    resp.expect_status(200)', '    assert True']),
+        encoding="utf-8",
+    )
+    (root / "reports" / "ui").mkdir(parents=True, exist_ok=True)
+    (root / "reports" / "ui" / "test_order_1.md").write_text(
+        "# UI 失败诊断\n- [error] boom\n", encoding="utf-8"
+    )
+
+    long_middle = "\n".join(f'  File "/opt/.venv/site-packages/pkg/m{i}.py", line {i}, in f' for i in range(60))
+    fail_cases = []
+    for i in range(12):
+        cid = f"01M2FZH33KD92HW46W1BNTR0{i:02d}"
+        fail_cases.append(
+            f'<testcase classname="tests.api.test_orders" name="test_order_{i}">'
+            f'<failure message="HTTP 状态码期望 200，实际 502 (id={cid}, 2026-12-05T10:00:{i:02d}Z)">'
+            f'Traceback:\n  File "D:\\repo\\tests\\api\\test_orders.py", line 13, in test_order_1\n'
+            f'{long_middle}\n'
+            f'E   AssertionError: 502 Bearer secret_tok_123456\n'
+            f'[复现] curl -X GET "https://user:pass123@example.com/api?token=abc123"\n'
+            f'</failure></testcase>'
+        )
+    # 再制造 11 个不同指纹的独立失败簇，验证非 --full 默认只展开 Top 10
+    extra_clusters = [
+        f'<testcase classname="t" name="test_extra_{j}"><failure message="UniqueErr_{j}">err {j}</failure></testcase>'
+        for j in range(11)
+    ]
+    xml1 = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<testsuite tests="13" failures="12" errors="0" skipped="0">\n'
+        '<testcase classname="t" name="test_pass"/>\n'
+        + "\n".join(fail_cases)
+        + "\n</testsuite>\n\x00\x1b[31m"
+    )
+    xml2 = '<testsuite tests="11" failures="11">\n' + "\n".join(extra_clusters) + "\n</testsuite>"
+
+    reports = root / "reports"
+    (reports / "junit-1.xml").write_text(xml1, encoding="utf-8")
+    (reports / "junit-2.xml").write_text(xml2, encoding="utf-8")
+    (reports / "console.log").write_text("ERROR should not double count when xml exists\n", encoding="utf-8")
+    (reports / "ci_analysis.md").write_text("old report ERROR noise", encoding="utf-8")
+
+    assert analyze.main(str(reports)) == 0
+    out_doc = (reports / "ci_analysis.md").read_text(encoding="utf-8")
+    assert "总计 24 | 通过 1 | 失败 23" in out_doc
+    assert "聚类数**：12 簇" in out_doc
+    assert "影响 12 条" in out_doc
+    assert "仅展开影响面 Top 10 簇详情" in out_doc
+    assert "已省略中间" in out_doc
+    assert '>>>   13 |     resp.expect_status(200)' in out_doc
+    assert "UI 失败诊断 `test_order_1.md`" in out_doc
+    assert "secret_tok_123456" not in out_doc
+    assert "pass123" not in out_doc
+    assert "abc123" not in out_doc
+    assert "Bearer <REDACTED>" in out_doc
+
+    # --full 模式保留全部堆栈与全部 12 簇详情
+    assert analyze.main(str(reports), full=True) == 0
+    full_doc = (reports / "ci_analysis.md").read_text(encoding="utf-8")
+    assert "已省略中间" not in full_doc
+    assert "### 簇 #12" in full_doc
+
+    # 拒绝包含 DOCTYPE 的恶意 XML
+    bad_xml = root / "bad.xml"
+    bad_xml.write_text('<!DOCTYPE foo [<!ENTITY xxe "boom">]><testsuite/>', encoding="utf-8")
+    assert analyze.main(str(bad_xml)) == 1
+    assert "DOCTYPE/ENTITY" in capsys.readouterr().out
+
+    # 验证 zip 防路径穿越（不落盘、跳过 ../evil.log）
+    zpath = root / "logs.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("../evil.log", "ERROR evil")
+        zf.writestr("sub/junit.xml", xml2)
+    assert analyze.main(str(zpath)) == 0
+    assert not (root.parent / "evil.log").exists()
+
+    # 空 zip 或仅含截图的 zip 应返回 1 并报友好错误，而非 IndexError
+    empty_zip = root / "empty_imgs.zip"
+    with zipfile.ZipFile(empty_zip, "w") as zf:
+        zf.writestr("shot.png", b"png-bytes")
+    assert analyze.main(str(empty_zip)) == 1
+    assert "未找到可分析的日志或 XML 文件" in capsys.readouterr().out
+
+    # 路径穿越防读 .env + 白名单后缀 + 带空格凭据脱敏
+    (root / "pages").mkdir(parents=True, exist_ok=True)
+    (root / "pages" / "order_page.py").write_text("def submit():\n    raise AssertionError('boom')\n", encoding="utf-8")
+    sec_log = root / "sec_failures.log"
+    sec_log.write_text(
+        "=== FAILURES ===\n"
+        "___ test_case_1 ___\n"
+        '  File "/ci/tests/../.env", line 1, in leak\n'
+        '  File "/ci/tests/api/test_orders.py", line 12, in outer\n'
+        '  File "/ci/pages/order_page.py", line 2, in submit\n'
+        "E   AssertionError: order total mismatch\n"
+        "E   + where 500 = resp.status_code\n"
+        "E   [复现] curl -X GET 'http://localhost/orders?id=1001' -H 'Cookie: sid=111; csrftoken=222'\n"
+        "___ test_case_2 ___\n"
+        '  File "/ci/tests/api/test_orders.py", line 12, in outer\n'
+        '  File "/ci/pages/order_page.py", line 2, in submit\n'
+        "E   AssertionError: order total mismatch\n"
+        "E   [复现] curl -X GET 'http://localhost/orders?id=2002'\n"
+        "Authorization: Basic dXNlcjpwYXNz\n"
+        '{"password": "my pass 123"}\n'
+        "=== slowest 5 durations ===\n"
+        "1.20s call test_case_1\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/api/test_orders.py::test_case_1\n"
+        "FAILED tests/api/test_orders.py::test_case_2\n"
+        "2 failed in 1.50s\n",
+        encoding="utf-8",
+    )
+    assert analyze.main(str(sec_log)) == 0
+    sec_doc = (reports / "ci_analysis.md").read_text(encoding="utf-8")
+    assert "Secret#123" not in sec_doc
+    assert "dXNlcjpwYXNz" not in sec_doc
+    assert "sid=111" not in sec_doc and "csrftoken=222" not in sec_doc
+    assert "my pass 123" not in sec_doc
+    assert "local" not in sec_doc or "影响 2 条" in sec_doc
+    assert "影响 2 条" in sec_doc
+    assert "slowest 5 durations" not in sec_doc
+    assert "本地源码 `pages/order_page.py:2`" in sec_doc
+    assert ">>>    2 |     raise AssertionError('boom')" in sec_doc
+
+    # 本地单文件超限保护
+    monkeypatch.setattr(analyze, "MAX_MEMBER_BYTES", 64)
+    big_log = root / "too_big.log"
+    big_log.write_text("x" * 128, encoding="utf-8")
+    assert analyze.main(str(big_log)) == 1
+    assert "上限" in capsys.readouterr().out
+
+
+def test_analyze_pytest_gbk_stdin_and_generic(demo_proj, monkeypatch):
+    import gzip
+
+    root, _, _ = demo_proj
+    pytest_log = (
+        "\x1b[31m=== short test summary info ===\x1b[0m\n"
+        "FAILED tests/api/test_demo.py::test_a[用例1] - AssertionError: 校验失败\n"
+        "ERROR tests/api/test_demo.py::test_b - RuntimeError: setup boom\n"
+        "1 failed, 2 passed, 1 error in 1.20s\n"
+    )
+    gbk_file = root / "pytest_gbk.log"
+    gbk_file.write_bytes(pytest_log.encode("gb18030"))
+    assert analyze.main(str(gbk_file)) == 0
+    txt = (root / "reports" / "ci_analysis.md").read_text(encoding="utf-8")
+    assert "识别格式：`pytest`" in txt
+    assert "通过 2 | 失败 1 | 错误 1" in txt
+    assert "test_a[用例1]" in txt
+
+    # stdin `-` 读取 GB18030 通用构建错误日志 + .gz
+    generic_bytes = "Step 1 ok\nERROR: database connection refused\nTraceback end\n".encode("gb18030")
+    monkeypatch.setattr(sys, "stdin", type("S", (), {"buffer": type("B", (), {"read": lambda self, n=-1: generic_bytes})()})())
+    assert analyze.main("-") == 0
+    g_doc = (root / "reports" / "ci_analysis.md").read_text(encoding="utf-8")
+    assert "识别格式：`generic`" in g_doc and "database connection refused" in g_doc
+
+    gz_file = root / "build.log.gz"
+    gz_file.write_bytes(gzip.compress(generic_bytes))
+    assert analyze.main(str(gz_file)) == 0
+
+
+def test_analyze_url_sso_relogin_and_latest_hook(demo_proj, monkeypatch, capsys):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    root, _, _ = demo_proj
+    state = {"authed": False, "login_calls": 0}
+
+    class CiHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/ci/login":
+                body = b'<html><body><form><input type="password" name="pw"></form></body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/ci/latest.xml":
+                if "ci_sid=valid" not in (self.headers.get("Cookie") or ""):
+                    self.send_response(302)
+                    self.send_header("Location", "/ci/login")
+                    self.end_headers()
+                    return
+                xml = b'<testsuite tests="2" failures="1"><testcase name="a"/><testcase name="b"><failure message="boom">trace</failure></testcase></testsuite>'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml")
+                self.send_header("Content-Length", str(len(xml)))
+                self.end_headers()
+                self.wfile.write(xml)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), CiHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ci_base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        auth_file = root / ".auth" / "ci.json"
+        auth_file.parent.mkdir(parents=True, exist_ok=True)
+        auth_file.write_text(
+            json.dumps({
+                "cookies": [
+                    {"name": "ci_sid", "value": "expired", "domain": "127.0.0.1", "path": "/"},
+                    {"name": "dead", "value": "x", "domain": "127.0.0.1", "path": "/", "expires": 100},
+                ]
+            }),
+            encoding="utf-8",
+        )
+        hooks_mod = root / "ci_hooks.py"
+        hooks_mod.write_text(
+            f'import json\nfrom pathlib import Path\n'
+            f'def fetch_latest():\n    return "{ci_base}/ci/latest.xml"\n'
+            f'def login_ok():\n'
+            f'    p = Path("{auth_file.as_posix()}")\n'
+            f'    p.write_text(json.dumps({{"cookies": [{{"name": "ci_sid", "value": "valid", "domain": "127.0.0.1", "path": "/"}}]}}), encoding="utf-8")\n'
+            f'def login_bad():\n    pass\n',
+            encoding="utf-8",
+        )
+        monkeypatch.syspath_prepend(str(root))
+        raw_cfg = (root / "caseflow.yaml").read_text(encoding="utf-8")
+
+        # 互斥校验
+        assert analyze.main(f"{ci_base}/ci/latest.xml", latest=True) == 1
+
+        # 无 login_hook 时，遇到 SSO 重定向直接报错退出
+        assert analyze.main(f"{ci_base}/ci/latest.xml") == 1
+        assert "登录态已失效" in capsys.readouterr().out
+
+        # 配好 fetcher + login_hook：自动重登 1 次并成功产出报告
+        (root / "caseflow.yaml").write_text(
+            raw_cfg + "\nci:\n  fetcher: ci_hooks:fetch_latest\n  login_hook: ci_hooks:login_ok\n",
+            encoding="utf-8",
+        )
+        config.reset()
+        assert analyze.main(latest=True) == 0
+        assert "失败 1" in (root / "reports" / "ci_analysis.md").read_text(encoding="utf-8")
+
+        # 重登后仍然失效（dead cookie）时，最多重试 1 次后停止，绝不死循环
+        auth_file.write_text(json.dumps({"cookies": []}), encoding="utf-8")
+        (root / "caseflow.yaml").write_text(
+            raw_cfg + "\nci:\n  fetcher: ci_hooks:fetch_latest\n  login_hook: ci_hooks:login_bad\n",
+            encoding="utf-8",
+        )
+        config.reset()
+        assert analyze.main(latest=True) == 1
+
+        # fetcher 直接返回 zip bytes 应自动解压解析
+        import io as _io
+        import zipfile as _zipfile
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("part.xml", '<testsuite tests="1" failures="1"><testcase name="z"><failure message="zipfail">t</failure></testcase></testsuite>')
+        zip_hex = buf.getvalue().hex()
+        hooks_mod.write_text(f'def fetch_zip_bytes():\n    return bytes.fromhex("{zip_hex}")\n', encoding="utf-8")
+        importlib.reload(sys.modules["ci_hooks"])
+        (root / "caseflow.yaml").write_text(raw_cfg + "\nci:\n  fetcher: ci_hooks:fetch_zip_bytes\n", encoding="utf-8")
+        config.reset()
+        assert analyze.main(latest=True) == 0
+        assert "zipfail" in (root / "reports" / "ci_analysis.md").read_text(encoding="utf-8")
+
+        # 跨域重定向时剥离自定义 ci.headers
+        leaked_headers = {}
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                leaked_headers.update({k.lower(): v for k, v in self.headers.items()})
+                body = b'<testsuite tests="1" failures="0"><testcase name="ok"/></testsuite>'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv2 = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        target2_url = f"http://127.0.0.1:{srv2.server_address[1]}/out.xml"
+
+        class RedirHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", target2_url)
+                self.end_headers()
+
+        srv3 = ThreadingHTTPServer(("127.0.0.1", 0), RedirHandler)
+        threading.Thread(target=srv3.serve_forever, daemon=True).start()
+        try:
+            (root / "caseflow.yaml").write_text(
+                raw_cfg + '\nci:\n  headers:\n    PRIVATE-TOKEN: "secret-hdr"\n',
+                encoding="utf-8",
+            )
+            config.reset()
+            assert analyze.main(f"http://127.0.0.1:{srv3.server_address[1]}/redir") == 0
+            assert "private-token" not in leaked_headers
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
+            srv3.shutdown()
+            srv3.server_close()
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from caseflow.config import project_root
 
-_PY_ASSERT_RE = re.compile(r"\b(assert|expect)\b|\.(expect_ok|expect_code|expect)\s*\(")
+_PY_ASSERT_RE = re.compile(r"\bassert\b|\bexpect\s*\(|\.(expect_ok|expect_code|expect)\s*\(")
+_PY_IMPORT_RE = re.compile(r"^(from\s+\S+\s+import|import\s+)\b")
 _PY_SKIP_RE = re.compile(r"@pytest\.mark\.(skip|skipif|xfail)\b|\bpytest\.(skip|xfail)\s*\(")
 _YAML_EXPECT_RE = re.compile(r"^\s*(expect|status|code|ok)\s*:")
 _YAML_XFAIL_RE = re.compile(r"^\s*(xfail|xfail_strict)\s*:")
@@ -20,7 +21,7 @@ _YAML_XFAIL_RE = re.compile(r"^\s*(xfail|xfail_strict)\s*:")
 
 def _is_target_file(path: str) -> str | None:
     norm = path.replace("\\", "/")
-    if norm.startswith("tests/") and norm.endswith(".py"):
+    if (norm.startswith("tests/") or norm.startswith("pages/")) and norm.endswith(".py"):
         return "py"
     if norm.startswith("data/") and norm.endswith((".yaml", ".yml")):
         return "yaml"
@@ -30,21 +31,35 @@ def _is_target_file(path: str) -> str | None:
 def scan_diff(diff_text: str) -> list[str]:
     """解析 unified diff，返回可疑的断言篡改/绕过告警列表。"""
     findings: list[str] = []
+    old_file: str | None = None
     cur_file: str | None = None
     cur_kind: str | None = None
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
+            old_file = None
             cur_file = None
             cur_kind = None
             continue
-        if line.startswith("+++ b/"):
-            cur_file = line[6:].strip()
-            cur_kind = _is_target_file(cur_file)
+        if line.startswith("--- a/"):
+            old_file = line[6:].strip()
+            continue
+        if line.startswith("--- "):
+            old_file = None
+            continue
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null":
+                cur_file = old_file
+            elif target.startswith("b/"):
+                cur_file = target[2:]
+            else:
+                cur_file = target
+            cur_kind = _is_target_file(cur_file) if cur_file else None
             continue
         if not cur_kind or not cur_file:
             continue
-        if line.startswith(("+++", "---", "@@")):
+        if line.startswith("@@"):
             continue
 
         if line.startswith("-"):
@@ -52,7 +67,7 @@ def scan_diff(diff_text: str) -> list[str]:
             stripped = body.lstrip()
             if not stripped or stripped.startswith("#"):
                 continue
-            if cur_kind == "py" and _PY_ASSERT_RE.search(stripped):
+            if cur_kind == "py" and not _PY_IMPORT_RE.match(stripped) and _PY_ASSERT_RE.search(stripped):
                 findings.append(f"[DEL-ASSERT] {cur_file}: 删除/修改断言 -> {stripped[:100]}")
             elif cur_kind == "yaml" and _YAML_EXPECT_RE.search(body):
                 findings.append(f"[MOD-EXPECT] {cur_file}: 删除/修改预期字段 -> {stripped[:100]}")
@@ -72,7 +87,7 @@ def scan_diff(diff_text: str) -> list[str]:
 
 def _git_diff(root: Path, base: str) -> tuple[int, str, str]:
     proc = subprocess.run(
-        ["git", "diff", "--unified=0", base, "--", "tests", "data"],
+        ["git", "diff", "--unified=0", base, "--", "tests", "pages", "data"],
         cwd=root,
         capture_output=True,
         text=True,

@@ -23,6 +23,14 @@
 ## 3. 生成 PO 与原生 Playwright 用例的铁律
 
 - **PO 一页一文件**：`pages/` 下按页面拆文件（如 `pages/login_page.py`、`pages/register_page.py`），每个文件只放 1 个 Page Object 类；PO 构造只接收 `page: Page`，直接用相对路径 `page.goto("/path")`（利用 `browser_context_args` 的 `base_url`），不在用例里手传 `base_url`。
+- **禁止无意义套娃封装（3 条边界）**：
+  - 禁止单行无逻辑纯转发方法（如 `def a(self): return self.b()`）；
+  - 只在 1 处使用的简单输入/点击直接内联在业务动作里，不拆成只用一次的私有小方法（`_fill_xxx` / `_click_xxx`）；
+  - 无参静态元素定位器直接定义为 `__init__` 实例属性（Playwright `Locator` 本身惰性求值），只有需要传参的动态元素（如按商品 ID / 文本查找行）才写成方法。
+- **页面职责零泄漏（定位器与状态判断全归 Page）**：
+  - `tests/ui/test_*.py` **严禁直接出现** `page.locator(...)`、`page.get_by_*` 等原始元素定位代码（URL 跳转与 URL 断言除外）；
+  - 页面加载等待、弹窗处理、登录态/元素存在性等**状态判断方法**（如 `wait_loaded()`、`is_*()`、`dismiss_*_if_visible()`）必须封装在对应 Page 类中，禁止散落在用例里。
+- **断言分层（兼顾通用性与团队习惯）**：简单单点断言可在用例中针对 Page 暴露的语义属性执行（如 `expect(cart.total).to_have_text(...)`）；涉及多元素/多状态的复合页面校验可封装为 Page 的 `expect_*` 方法。若所在团队约定“全部 `expect` 断言都放进 Page 类”，只需在当前项目 `PROJECT_MAP.md` 中声明该约定即可。
 - **一函数一场景 + 按业务类分组**：用 `class TestXxx:` 按模块分组，每条 `test_*` 只测 1 个明确场景（6~15 行一眼可读）；禁止在一条用例里塞多角色串测，禁止在用例体里手写 `browser.new_context()` 或 `setting(...)`。
 - **清理统一进 `fixture` teardown（`yield`）**：删除临时账号、恢复账号资料、清空购物车等统一放根目录唯一 `conftest.py` 的 `yield` fixture 后置（显式用 `# setup` / `# teardown` 注释标明），用例体内不写 `try ... finally`。全项目默认只保留根目录 1 个 `conftest.py` 并用分节注释归类，单 fixture 保持 3~15 行简短可读，超过 ~15 行的长造数/恢复/查询或底层工具按业务模块拆文件放进 `utils/<模块>_helpers.py`。
 - **先做映射表，再写代码**：拿到瘦身 DOM 后，先对照测试步骤确认「每一步操作/断言对应 DOM 里的哪个 `data-testid` / `role` / `label`」，找不到就直接提示「页面缺该元素（可能缺上游状态）」，**严禁凭想象编造定位器**。

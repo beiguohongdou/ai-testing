@@ -35,6 +35,13 @@ ui:
 safety:
   block_host_words: [prod, production, live, online]   # 主机名含这些词时拒绝发写请求
   # allow_hosts: ["127.0.0.1", "localhost", "*.test.local"]  # 可选白名单：配置后仅允许匹配域名发写请求
+
+# 可选：流水线失败日志分析（caseflow analyze --latest）
+# ci:
+#   fetcher: utils.ci_fetcher:fetch_latest  # 从固定入口获取当日最新日志 URL / 内容
+#   login_hook: utils.ci_auth:login_ci      # 登录态失效时用 .env 账密自动刷新（最多重试 1 次）
+#   headers: {PRIVATE-TOKEN: "${CI_TOKEN}"}
+#   verify_ssl: true
 """
 
 ENV_EXAMPLE = """\

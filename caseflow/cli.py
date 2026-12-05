@@ -29,6 +29,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("export", help="扫描 data/ 和 tests/ 导出 reports/用例表.csv / .md")
 
+    p = sub.add_parser("analyze", help="拉取并聚类降噪流水线失败日志，输出 reports/ci_analysis.md")
+    p.add_argument("target", nargs="?", help="本地日志文件/目录/压缩包、日志 URL 或 '-'（标准输入）")
+    p.add_argument("--latest", action="store_true", help="调用 caseflow.yaml 中 ci.fetcher 获取最新日志")
+    p.add_argument("--auth", help="拉取日志 URL 使用的登录态文件，默认 .auth/ci.json（存在时）")
+    p.add_argument("-o", "--out", help="输出诊断报告路径，默认 reports/ci_analysis.md")
+    p.add_argument("--full", action="store_true", help="不折叠框架堆栈并展开全部故障簇")
+
     p = sub.add_parser("mutate", help="把响应改坏再跑接口用例，找出断言太弱（假绿）的用例")
     p.add_argument("targets", nargs="*")
     p.add_argument("--observe", action="store_true", help="观察模式：仅输出弱断言报告，不返回非零退出码")
@@ -75,6 +82,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "export":
         from caseflow.export import main as export
         return export()
+    if a.cmd == "analyze":
+        from caseflow.analyze import main as analyze
+        return analyze(a.target, latest=a.latest, auth=a.auth, out=a.out, full=a.full)
     if a.cmd == "mutate":
         from caseflow.mutate import main as mutate
         return mutate(a.targets, observe=a.observe, changed=a.changed)
