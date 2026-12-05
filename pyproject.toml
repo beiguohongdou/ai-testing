@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caseflow"
-version = "3.0.0"
+version = "3.1.0"
 description = "个人测试提效框架：需求/接口文档 → 测试用例 → 接口 + UI(Playwright) 自动化代码"
 readme = "README.md"
 license = { text = "MIT" }

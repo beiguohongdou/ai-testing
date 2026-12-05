@@ -1215,3 +1215,18 @@ def test_analyze_url_sso_relogin_and_latest_hook(demo_proj, monkeypatch, capsys)
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_cli_version_matches_metadata(capsys):
+    import caseflow
+    from caseflow import cli
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == f"caseflow {caseflow.__version__}"
+
+    pyproject = Path(caseflow.__file__).resolve().parents[1] / "pyproject.toml"
+    if pyproject.is_file():
+        m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
+        assert m and m.group(1) == caseflow.__version__

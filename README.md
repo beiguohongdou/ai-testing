@@ -1,6 +1,6 @@
 # caseflow
 
-> **版本** 3.0 | **Python** ≥ 3.10 | **许可证** MIT  
+> **版本** 3.1.0 | **Python** ≥ 3.10 | **许可证** MIT  
 > 配套 AI 工作流技能母版：[`caseflow/SKILL.md`](caseflow/SKILL.md)
 
 ![caseflow 路线图](docs/caseflow_roadmap.png)

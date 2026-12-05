@@ -6,9 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from caseflow import __version__
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="caseflow", description="个人测试提效：文档 → 用例 → 接口 / UI 自动化")
+    ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("init", help="生成测试项目骨架（已存在的文件不覆盖）")
