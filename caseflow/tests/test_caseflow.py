@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import requests
 
-from caseflow import analyze, config, data, export, guard, mutate, plugin, runtime, scaffold, skill, ui
+from caseflow import analyze, config, data, export, guard, mutate, plugin, report, runtime, scaffold, skill, ui
 from caseflow.config import ConfigError, env, setting
 from caseflow.runtime import Client, Resp, client, diff_response, dig, fill, gen, on_fail, to_curl
 
@@ -1230,3 +1230,320 @@ def test_cli_version_matches_metadata(capsys):
     if pyproject.is_file():
         m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
         assert m and m.group(1) == caseflow.__version__
+
+
+def test_report_cold_start_without_snapshots(demo_proj, capsys):
+    root, _, _ = demo_proj
+    (root / "data").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "items.yaml").write_text(
+        "api: GET /items\ncases:\n  - id: TC-01\n    title: 列表查询\n    expect: {ok: true}\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "api").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "api" / "test_items.py").write_text(
+        'from caseflow import load_cases, run_case\nimport pytest\n'
+        '@pytest.mark.parametrize("case", load_cases("data/items.yaml"))\n'
+        'def test_items(case):\n    run_case(case)\n',
+        encoding="utf-8",
+    )
+    assert report.main() == 0
+    out_html = root / "reports" / "index.html"
+    assert out_html.is_file()
+    html_text = out_html.read_text(encoding="utf-8")
+    assert "__CASEFLOW_REPORT_JSON__" not in html_text
+    assert "TC-01" in html_text and "列表查询" in html_text
+    assert '"status": "skip"' in html_text
+    assert "reports" in capsys.readouterr().out
+
+
+def test_report_full_aggregation_xss_redact_and_image_budget(demo_proj, monkeypatch):
+    root, _, _ = demo_proj
+    (root / "PROJECT_MAP.md").write_text(
+        "# PROJECT_MAP\n\n## 业务模块划分\n"
+        "| 模块 | 职责 | 页面 URL | 接口前缀 | 优先级 |\n"
+        "|------|------|----------|----------|--------|\n"
+        "| 订单模块 | 下单与支付 | `/orders` | `/api/orders` | P0 |\n\n"
+        "## 模块上下游依赖矩阵\n"
+        "| 下游模块 | 依赖上游 | 需要的状态 / 数据契约 | 复用方式 |\n"
+        "|----------|----------|----------------------|----------|\n"
+        "| 订单模块 | 登录 | token | `api_as` |\n",
+        encoding="utf-8",
+    )
+    (root / "data").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "orders.yaml").write_text(
+        "api: POST /api/orders\ncases:\n"
+        "  - id: TC-ORD-01\n    title: '创建订单</script><script>alert(1)</script>'\n"
+        "    expect: {ok: true}\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "api").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "api" / "test_orders.py").write_text(
+        'import pytest\nfrom caseflow import load_cases, run_case\n'
+        '@pytest.mark.parametrize("case", load_cases("data/orders.yaml"))\n'
+        'def test_orders(case):\n    run_case(case)\n',
+        encoding="utf-8",
+    )
+    (root / "tests" / "ui").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "ui" / "test_orders_ui.py").write_text(
+        'def test_checkout(page):\n    """TC-UI-01 结算页校验"""\n    assert False, "Bearer src_leak_777"\n',
+        encoding="utf-8",
+    )
+
+    ui_dir = root / "reports" / "ui"
+    ui_dir.mkdir(parents=True, exist_ok=True)
+    shot = ui_dir / "checkout_fail.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\nFAKEPNGDATA")
+    shot2 = ui_dir / "checkout_admin.png"
+    shot2.write_bytes(b"\x89PNG\r\n\x1a\nFAKEPNGDATA2")
+
+    snap_dir = root / "reports" / ".caseflow"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    (snap_dir / "last_run.json").write_text(
+        json.dumps({
+            "generated_at": "2026-12-12 21:30:00",
+            "duration_s": 2.5,
+            "exitstatus": 1,
+            "summary": {"total": 2, "passed": 0, "failed": 2, "errors": 0, "xfailed": 0, "xpassed": 0, "skipped": 0},
+            "tests": [
+                {
+                    "nodeid": "tests/api/test_orders.py::test_orders[TC-ORD-01 创建订单]",
+                    "status": "failed",
+                    "duration_s": 0.4,
+                    "message": "Bearer secret_tok_999 <!-- comment --> </script><script>alert(1)</script>",
+                    "traceback": "E   AssertionError\n[复现] curl -X POST http://127.0.0.1/api/orders -H 'Authorization: Bearer secret_tok_999'",
+                    "ui_diags": [],
+                },
+                {
+                    "nodeid": "subproj/tests/ui/test_orders_ui.py::test_checkout",
+                    "status": "failed",
+                    "duration_s": 2.1,
+                    "message": "Locator timeout",
+                    "traceback": '  File "tests/ui/test_orders_ui.py", line 3, in test_checkout\nE   AssertionError',
+                    "ui_diags": [
+                        {
+                            "tag": "buyer_1",
+                            "url": "http://127.0.0.1/orders",
+                            "png": "reports/ui/checkout_fail.png",
+                            "md": "",
+                            "failed_requests": ["500 POST http://127.0.0.1/api/orders"],
+                            "console_errors": ["[error] boom"],
+                        },
+                        {
+                            "tag": "admin_2",
+                            "url": "http://127.0.0.1/admin/orders",
+                            "png": "reports/ui/checkout_admin.png",
+                            "md": "",
+                            "failed_requests": [],
+                            "console_errors": ["[error] admin boom"],
+                        },
+                    ],
+                },
+            ],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (snap_dir / "last_mutate.json").write_text(
+        json.dumps({
+            "generated_at": "2026-12-12 21:31:00",
+            "targets": ["tests/api"],
+            "mutants": ["empty_body", "flip_status"],
+            "baseline_total": 1,
+            "baseline_passed": 1,
+            "baseline_failed": 0,
+            "total_checks": 2,
+            "killed_checks": 1,
+            "kill_rate": 50.0,
+            "status": "weak",
+            "weak_cases": {"tests.api.test_orders.test_orders[TC-ORD-01 创建订单]": ["empty_body"]},
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    assert report.main() == 0
+    html = (root / "reports" / "index.html").read_text(encoding="utf-8")
+    assert "data:image/png;base64," in html
+    assert "secret_tok_999" not in html
+    assert "src_leak_777" not in html
+    assert "</script><script>alert(1)</script>" not in html
+    assert "<!-- comment -->" not in html
+    # 校验内嵌 JSON 在含 <!-- 与 </script> 时仍为 100% 合法 JSON，且保留多角色多页 UI 诊断与跨目录匹配
+    m_json = re.search(r'<script id="caseflow-report-data" type="application/json">(.*?)</script>', html, re.S)
+    assert m_json
+    parsed_payload = json.loads(m_json.group(1))
+    assert any("<!-- comment -->" in c["title"] and "</script><script>alert(1)</script>" in c["title"] for c in parsed_payload["clusters"])
+    ui_cluster = next(c for c in parsed_payload["clusters"] if c["ui_diags"])
+    assert [d["tag"] for d in ui_cluster["ui_diags"]] == ["buyer_1", "admin_2"]
+    ui_case = next(c for c in parsed_payload["cases"] if c["id"] == "TC-UI-01")
+    assert ui_case["run_status"] == "failed"
+    assert "订单模块" in html
+    assert "empty_body" in html
+
+    # --no-embed-images 应退化为相对路径
+    assert report.main(out="reports/no_embed.html", embed_images=False) == 0
+    no_embed = (root / "reports" / "no_embed.html").read_text(encoding="utf-8")
+    assert "data:image/png;base64," not in no_embed
+    assert "ui/checkout_fail.png" in no_embed
+
+    # 单图超限应自动退化为相对路径
+    monkeypatch.setattr(report, "MAX_SINGLE_PNG_BYTES", 4)
+    assert report.main(out="reports/over_limit.html") == 0
+    over_html = (root / "reports" / "over_limit.html").read_text(encoding="utf-8")
+    assert "data:image/png;base64," not in over_html
+    assert "ui/checkout_fail.png" in over_html
+
+
+def test_plugin_snapshot_skips_mutant_and_report_with_log(demo_proj, monkeypatch):
+    root, _, _ = demo_proj
+    snap = root / "reports" / ".caseflow" / "last_run.json"
+
+    class _Sess:
+        _caseflow_started_at = 0.0
+        _caseflow_records = {
+            "tests/api/test_a.py::test_ok": {"nodeid": "tests/api/test_a.py::test_ok", "status": "passed", "duration_s": 0.1, "message": "", "traceback": "", "ui_diags": []}
+        }
+
+    # 正常写入 last_run.json
+    plugin.pytest_sessionfinish(_Sess(), 0)
+    assert snap.is_file()
+    first_content = snap.read_text(encoding="utf-8")
+    assert '"passed": 1' in first_content
+
+    # CASEFLOW_MUTANT 下不得覆盖真实运行快照
+    monkeypatch.setenv("CASEFLOW_MUTANT", "empty_body")
+    _Sess._caseflow_records["tests/api/test_a.py::test_ok"]["status"] = "failed"
+    plugin.pytest_sessionfinish(_Sess(), 1)
+    assert snap.read_text(encoding="utf-8") == first_content
+    monkeypatch.delenv("CASEFLOW_MUTANT", raising=False)
+
+    # --log 融合 CI 日志生成看板
+    xml_log = root / "ci.xml"
+    xml_log.write_text(
+        '<testsuite tests="2" failures="1"><testcase name="ok"/><testcase name="bad">'
+        '<failure message="HTTP 502 Bearer ci_secret_xyz">trace</failure></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    assert report.main(out="reports/ci_board.html", log_target=str(xml_log)) == 0
+    ci_html = (root / "reports" / "ci_board.html").read_text(encoding="utf-8")
+    assert "ci_secret_xyz" not in ci_html
+    assert "HTTP 502" in ci_html
+
+
+def test_scaffold_norm_slot_and_failure_captured_log_in_report(demo_proj, tmp_path):
+    # 1. 脚手架模板含团队/公司专属规范槽位，SKILL.md 含接手导读约定
+    assert scaffold.init(str(tmp_path / "fresh")) == 0
+    pm_txt = (tmp_path / "fresh" / "PROJECT_MAP.md").read_text(encoding="utf-8")
+    assert "团队 / 公司专属规范" in pm_txt
+    skill_txt = (Path(plugin.__file__).resolve().parent / "SKILL.md").read_text(encoding="utf-8")
+    assert "接手导读" in skill_txt
+
+    # 2. plugin 仅在失败/报错用例保留去重且脱敏的 setup/call 捕获日志，通过用例静默丢弃
+    root, _, _ = demo_proj
+
+    class _Sess:
+        _caseflow_started_at = 0.0
+        _caseflow_records = {}
+
+    sess = _Sess()
+    ok_item = type("Item", (), {"nodeid": "tests/api/test_flow.py::test_pass", "session": sess})()
+    fail_item = type("Item", (), {"nodeid": "tests/api/test_flow.py::test_fail", "session": sess})()
+
+    # 模拟 pytest 累积 sections 行为 + 跨截断切口凭据（先脱敏后截断，不泄漏半截 Token）
+    mid_pad = "A" * 1955
+    s_sec = [("Captured stdout setup", "seed user_id=77")]
+    c_sec = s_sec + [
+        ("Captured stdout call", f"order_id=ORD-901 {mid_pad} Bearer boundary_secret_token_123456 {mid_pad} <!-- x --> </script>"),
+        ("Captured call caseflow", "诊断已写到 reports/ui/x.md"),
+    ]
+
+    plugin._record_test_report(ok_item, type("Rep", (), {"when": "call", "failed": False, "skipped": False, "duration": 0.1, "sections": [("Captured stdout call", "noisy pass log")]})())
+    plugin._record_test_report(fail_item, type("Rep", (), {"when": "setup", "failed": False, "skipped": False, "duration": 0.05, "sections": s_sec})())
+    plugin._record_test_report(fail_item, type("Rep", (), {"when": "call", "failed": True, "skipped": False, "duration": 0.2, "longreprtext": "E   AssertionError: stock mismatch", "sections": c_sec})())
+    plugin._record_test_report(fail_item, type("Rep", (), {"when": "teardown", "failed": False, "skipped": False, "duration": 0.02, "sections": c_sec})())
+
+    plugin.pytest_sessionfinish(sess, 1)
+    snap_data = json.loads((root / "reports" / ".caseflow" / "last_run.json").read_text(encoding="utf-8"))
+    by_id = {t["nodeid"]: t for t in snap_data["tests"]}
+    assert "captured_log" not in by_id["tests/api/test_flow.py::test_pass"]
+    cap = by_id["tests/api/test_flow.py::test_fail"]["captured_log"]
+    assert cap.count("seed user_id=77") == 1
+    assert "ORD-901" in cap
+    assert "boundary_secret" not in cap and "token_123456" not in cap
+    assert "诊断已写到" not in cap
+
+    # 3. report 渲染捕获过程日志并防 XSS 闭合标签逃逸
+    assert report.main() == 0
+    html = (root / "reports" / "index.html").read_text(encoding="utf-8")
+    assert "ORD-901" in html and "seed user_id=77" in html
+    assert "boundary_secret" not in html and "token_123456" not in html
+    m_json = re.search(r'<script id="caseflow-report-data" type="application/json">(.*?)</script>', html, re.S)
+    assert m_json and json.loads(m_json.group(1))["clusters"][0]["captured_log"]
+
+
+def test_report_stale_analyze_suppressed_and_mutate_baseline_failed(demo_proj):
+    root, _, _ = demo_proj
+    snap_dir = root / "reports" / ".caseflow"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. 旧 last_analyze.json 有故障簇，随后新 last_run.json 全绿 -> 必须展示 0 故障簇，且健康摘要不含裸 dict 字符串
+    (snap_dir / "last_analyze.json").write_text(
+        json.dumps({
+            "generated_at": "2026-12-13 10:00:00",
+            "source_desc": "old_ci.log",
+            "format_name": "pytest",
+            "stats": {"total": 5, "passed": 4, "failed": 1, "errors": 0, "skipped": 0, "cluster_count": 1, "failure_count": 1},
+            "clusters": [{"fingerprint": "abc1234567", "signature": "old err", "count": 1, "items": [{"name": "test_old", "kind": "failure", "message": "old err"}], "stack": "old stack", "source": None}],
+            "notes": [],
+            "markdown": "# old failure",
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (snap_dir / "last_run.json").write_text(
+        json.dumps({
+            "generated_at": "2026-12-13 11:00:00",
+            "duration_s": 1.2,
+            "exitstatus": 0,
+            "summary": {"total": 3, "passed": 3, "failed": 0, "errors": 0, "xfailed": 0, "xpassed": 0, "skipped": 0},
+            "tests": [{"nodeid": "tests/api/test_a.py::test_1", "status": "passed", "duration_s": 0.4}],
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    # 同时构造 mutate 基线失败快照，验证 kill_rate 不为 100 且前端按 baseline_failed 渲染
+    mutate._write_mutate_snapshot(root, ["tests/api"], ["empty_body"], {"t1": "failed"}, set(), {"t1"}, {}, "baseline_failed")
+
+    payload = report.build_report_payload(root, root / "reports" / "index.html")
+    assert payload["clusters"] == []
+    assert "{'total'" not in payload["ai_pack"] and "通过 3" in payload["ai_pack"]
+    assert payload["mutate"]["status"] == "baseline_failed"
+    assert payload["mutate"]["kill_rate"] == 0.0
+
+    assert report.main() == 0
+    # 若环境安装了 Playwright，实机校验 baseline_failed 不会渲染为绿色 100%
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        sync_playwright = None
+    if sync_playwright is not None:
+        with sync_playwright() as p:
+            browser = ui._launch(p, headless=True)
+            page = browser.new_page()
+            page.goto((root / "reports" / "index.html").resolve().as_uri(), wait_until="load")
+            assert "mutate: 基线失败" in page.locator("#top-mutate-pill").inner_text()
+            assert "未执行" in page.locator("#kpi-grid").inner_text()
+            assert "100%" not in page.locator("#top-mutate-pill").inner_text()
+            browser.close()
+
+    # 2. 当新的 analyze 晚于旧全绿 last_run 时，应正常展示新 analyze 的故障簇
+    (snap_dir / "last_analyze.json").write_text(
+        json.dumps({
+            "generated_at": "2026-12-13 12:00:00",
+            "source_desc": "new_ci.log",
+            "format_name": "pytest",
+            "stats": {"total": 5, "passed": 4, "failed": 1, "errors": 0, "skipped": 0, "cluster_count": 1, "failure_count": 1},
+            "clusters": [{"fingerprint": "new9999999", "signature": "new err", "count": 1, "items": [{"name": "test_new", "kind": "failure", "message": "new err"}], "stack": "new stack", "source": None}],
+            "notes": [],
+            "markdown": "# new failure",
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    payload_newer = report.build_report_payload(root, root / "reports" / "index.html")
+    assert len(payload_newer["clusters"]) == 1 and payload_newer["clusters"][0]["fingerprint"] == "new9999999"

@@ -1,6 +1,6 @@
 # caseflow
 
-> **版本** 3.1.0 | **Python** ≥ 3.10 | **许可证** MIT  
+> **版本** 3.2.0 | **Python** ≥ 3.10 | **许可证** MIT  
 > 配套 AI 工作流技能母版：[`caseflow/SKILL.md`](caseflow/SKILL.md)
 
 ![caseflow 路线图](docs/caseflow_roadmap.png)
@@ -20,7 +20,7 @@
 - **UI 提效底座**：`caseflow auth` 手动过验证码存多角色登录态（`page_as` 隔离）、`caseflow dom -i` 交互式抓瘦身 DOM（单页仅 **1～2.5k Token**）、失败自动留存全屏截图 + 去重后的控制台报错与失败接口；
 - **接口提效底座**：进程内按角色复用登录、兼容国内 `HTTP 200 + body.code` 响应信封、生产域名防呆锁、失败自动拼装脱敏 `curl` 复现命令、可选变异测试 `caseflow mutate` 专抓假绿；
 - **流水线日志降噪**：`caseflow analyze` 自动解析本地/目录/归档/URL/管道的 CI 失败日志（兼容 JUnit XML 与 GB18030），去重聚类并脱敏输出约 **1.5～4k Token** 的诊断包 `reports/ci_analysis.md`，方便直接交 AI 定性根因；
-- **文档永不过期**：`caseflow export` 反向扫描真正在跑的 YAML 与代码，1 秒导出最新 Excel（CSV）/ Markdown 用例表。
+- **文档永不过期 & 可视化看板**：`caseflow export` 反向扫描真正在跑的 YAML 与代码，1 秒导出最新 Excel（CSV）/ Markdown 用例表；`caseflow report` 进一步聚合运行结果、UI 失败现场截图、脱敏 `curl` 与门禁状态为单文件离线后台看板 `reports/index.html`。
 
 ```text
 任意文档 / 抓包 ─▶ PROJECT_MAP 梳理依赖 ─▶ 提纲 + 选择题拍板 ─┬─▶ 单接口 YAML 数据驱动 ──┐
@@ -66,7 +66,7 @@ caseflow skill --print   # 网页版大模型 / 无客户端：直接输出规�
 
 ---
 
-## 二、 常用命令（10 项）
+## 二、 常用命令（11 项）
 
 | 命令 | 作用 |
 |---|---|
@@ -79,6 +79,7 @@ caseflow skill --print   # 网页版大模型 / 无客户端：直接输出规�
 | `caseflow mutate [路径]` | 基线跑一次并本地回放篡改响应体/状态码/业务码，揪出假绿用例（支持 `--observe` / `--changed`） |
 | `caseflow analyze [目标]` | 拉取并聚类降噪 CI 失败日志（本地文件/目录/压缩包、URL、标准输入 `-` 或 `--latest`），输出脱敏诊断报告 `reports/ci_analysis.md` |
 | `caseflow export` | 反向扫描 `data/*.yaml` 和 `tests/**/test_*.py`，生成 `reports/用例表.csv`（Excel 直接打开）和 `用例表.md` |
+| `caseflow report` | 生成左侧导航后台管理样式的单文件离线看板 `reports/index.html`（支持 `--log` / `--latest` / `--no-embed-images` / `--open`） |
 | `caseflow selftest` | 运行框架自身离线自检测试 |
 
 ---

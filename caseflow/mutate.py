@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+import json
 import os
 import subprocess
 import sys
@@ -85,6 +87,40 @@ def _changed_targets(root: Path) -> list[str]:
     return sorted(selected)
 
 
+def _write_mutate_snapshot(
+    root: Path,
+    targets: list[str],
+    mutants: list[str],
+    base: dict[str, str],
+    passed: set[str],
+    failed: set[str],
+    weak: dict[str, list[str]],
+    status: str,
+) -> None:
+    snap_dir = root / "reports" / ".caseflow"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    total_checks = len(passed) * len(mutants)
+    weak_checks = sum(len(ms) for ms in weak.values())
+    if status == "baseline_failed":
+        kill_rate = 0.0
+    else:
+        kill_rate = round(((total_checks - weak_checks) / total_checks) * 100, 1) if total_checks else 100.0
+    payload = {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "targets": targets,
+        "mutants": mutants,
+        "baseline_total": len(base),
+        "baseline_passed": len(passed),
+        "baseline_failed": len(failed),
+        "total_checks": total_checks,
+        "killed_checks": max(0, total_checks - weak_checks),
+        "kill_rate": kill_rate,
+        "status": status,
+        "weak_cases": {k: v for k, v in sorted(weak.items())},
+    }
+    (snap_dir / "last_mutate.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def main(targets: list[str] | None = None, observe: bool = False, changed: bool = False) -> int:
     root = project_root()
     if changed and not targets:
@@ -104,8 +140,10 @@ def main(targets: list[str] | None = None, observe: bool = False, changed: bool 
         print(f"基线：{len(base)} 条用例，通过 {len(passed)} 条（只检查通过的用例）")
         if not passed:
             if base and not failed:
+                _write_mutate_snapshot(root, targets, mutants, base, passed, failed, {}, "skip")
                 print(f"[SKIP] 共 {len(base)} 条用例均为 xfail/skip，无通过用例可做变异检查")
                 return 0
+            _write_mutate_snapshot(root, targets, mutants, base, passed, failed, {}, "baseline_failed")
             print(f"[FAIL] 基线有 {len(failed)} 条失败（总计 {len(base)} 条），没有通过的用例可检查")
             return 1
         weak: dict[str, list[str]] = {}
@@ -114,6 +152,7 @@ def main(targets: list[str] | None = None, observe: bool = False, changed: bool 
             for name in passed:
                 if res.get(name) == "passed" and name in hit:
                     weak.setdefault(name, []).append(m)
+    _write_mutate_snapshot(root, targets, mutants, base, passed, failed, weak, "weak" if weak else "pass")
     for name, ms in sorted(weak.items()):
         print(f"[WEAK] {name}：响应被改成 {ms} 后仍然通过")
     print(f"mutate：检查 {len(passed)} 条用例 × {len(mutants)} 个变异体，弱断言用例 {len(weak)} 条")

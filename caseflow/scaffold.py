@@ -151,6 +151,7 @@ PROJECT_MAP = """\
 ## 约定
 - 单接口多组数据 → data/*.yaml + run_case；多步业务流 / UI → tests/ 下原生 pytest
 - 测试函数 docstring 第一行写「编号 标题」，caseflow export 据此出用例表
+- 团队 / 公司专属规范：待填（如命名风格、断言是否全归 Page、内部公共库/鉴权要求；AI 编码前必须对齐本条）
 """
 
 FILES = {

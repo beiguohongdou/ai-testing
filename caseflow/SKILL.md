@@ -17,7 +17,7 @@ description: caseflow v3 个人测试提效工作流：需求/接口文档/抓�
 ## 三道强制停机门禁（必须严格遵守）
 
 1. **配置门禁**：动笔写第一条用例前，先核对 `caseflow.yaml` 是否已脱离脚手架默认值（`envelope`、`login`、`roles`）且 `.env` 已建好；未就绪时**先只改配置并列出 `.env` 变量清单停下**，禁止直接写用例。
-2. **单模块门禁**：每轮最多只落地 **1 个模块**；写完必须跑通 **`pytest`**、**`caseflow guard`**（防擅自改断言/加 skip）和 **`caseflow mutate`**（或 `--changed`），更新 `PROJECT_MAP.md` 后停下来汇报。
+2. **单模块门禁**：每轮最多只落地 **1 个模块**；写完必须跑通 **`pytest`**、**`caseflow guard`**（防擅自改断言/加 skip）和 **`caseflow mutate`**（或 `--changed`），更新 `PROJECT_MAP.md` 后停下来汇报，并固定附 **3～5 行「接手导读」**（① YAML vs Python 分流理由；② 新增/复用的 fixture 与脏数据清理机制；③ 特殊等待或 `xfail_strict` 原因；④ 对照 `PROJECT_MAP.md` 团队规范有无例外）。
 3. **DOM 先行门禁**：写 UI 用例前，若没有目标页真实元素依据（`reports/dom/*.md`、`codegen` 输出或本轮实测 DOM），先停下来给出 `caseflow dom <url> -i` 命令让用户抓取，禁止凭空猜定位器。
 
 ## 主干工作流（Step 0 ～ Step 4）
@@ -34,4 +34,4 @@ description: caseflow v3 个人测试提效工作流：需求/接口文档/抓�
    - 严禁为凑绿灯擅自放宽或删掉 `assert` / `expect`；
    - 修错后跑 `caseflow guard` 防篡改校验 + `caseflow mutate`（大项目可用 `--changed`，老项目可用 `--observe`）防假绿；
    - 流水线运行失败时，跑 `caseflow analyze <日志/URL>`（或 `--latest`）生成脱敏聚类诊断包 `reports/ci_analysis.md`，按 5 段式根因框架输出排查报告；
-   - 建议新开干净会话对 `git diff` + `reports/` 做一次独立复核，最后 `caseflow export` 导出最新用例表。
+   - 建议新开干净会话对 `git diff` + `reports/` 做一次独立复核，最后用 `caseflow export` 导出用例表，或运行 `caseflow report` 生成单文件离线后台看板 `reports/index.html`。

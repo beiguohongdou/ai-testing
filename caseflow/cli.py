@@ -32,6 +32,14 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("export", help="扫描 data/ 和 tests/ 导出 reports/用例表.csv / .md")
 
+    p = sub.add_parser("report", help="生成单文件离线后台看板 reports/index.html")
+    p.add_argument("-o", "--out", help="输出 HTML 路径，默认 reports/index.html")
+    p.add_argument("--log", help="结合指定日志文件/目录/压缩包/URL 生成失败诊断")
+    p.add_argument("--latest", action="store_true", help="结合 caseflow.yaml 中 ci.fetcher 最新日志生成看板")
+    p.add_argument("--auth", help="拉取 --log URL 时使用的登录态文件，默认 .auth/ci.json")
+    p.add_argument("--no-embed-images", action="store_true", help="UI 失败截图改用相对路径引用而不内嵌 Base64")
+    p.add_argument("--open", action="store_true", help="生成后自动用默认浏览器打开")
+
     p = sub.add_parser("analyze", help="拉取并聚类降噪流水线失败日志，输出 reports/ci_analysis.md")
     p.add_argument("target", nargs="?", help="本地日志文件/目录/压缩包、日志 URL 或 '-'（标准输入）")
     p.add_argument("--latest", action="store_true", help="调用 caseflow.yaml 中 ci.fetcher 获取最新日志")
@@ -85,6 +93,16 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "export":
         from caseflow.export import main as export
         return export()
+    if a.cmd == "report":
+        from caseflow.report import main as report
+        return report(
+            a.out,
+            log_target=a.log,
+            latest=a.latest,
+            auth=a.auth,
+            embed_images=not a.no_embed_images,
+            open_browser=a.open,
+        )
     if a.cmd == "analyze":
         from caseflow.analyze import main as analyze
         return analyze(a.target, latest=a.latest, auth=a.auth, out=a.out, full=a.full)
@@ -98,9 +116,13 @@ def main(argv: list[str] | None = None) -> int:
         from caseflow.skill import install_skill
         return install_skill(cursor=a.cursor, agents=a.agents, print_only=a.print_only, target=a.target)
     if a.cmd == "selftest":
+        import os
         tests = Path(__file__).parent / "tests"
-        return subprocess.run([sys.executable, "-m", "pytest", str(tests), "-q", "-p", "no:cacheprovider",
-                               "-o", "addopts=", "--rootdir", str(tests)]).returncode
+        clean_env = {k: v for k, v in os.environ.items() if k != "CASEFLOW_PROJECT"}
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", str(tests), "-q", "-p", "no:cacheprovider", "-o", "addopts=", "--rootdir", str(tests)],
+            env=clean_env,
+        ).returncode
     return 2
 
 

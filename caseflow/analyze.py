@@ -12,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -398,7 +399,7 @@ def _collect_sources(
             for child in sorted(p.rglob("*")):
                 if not child.is_file():
                     continue
-                if any(part in (".git", ".venv", "venv", "__pycache__", "node_modules") for part in child.parts):
+                if any(part in (".git", ".venv", "venv", "__pycache__", "node_modules", ".caseflow") for part in child.parts):
                     continue
                 resolved = child.resolve()
                 if excluded_out and resolved == excluded_out:
@@ -800,27 +801,38 @@ def cluster_failures(items: list[FailureItem]) -> list[FailureCluster]:
     return sorted(groups.values(), key=lambda c: len(c.items), reverse=True)
 
 
-def _read_local_source_snippet(hint: tuple[str, int] | None, radius: int = 6) -> str:
+def read_local_source_data(hint: tuple[str, int] | None, radius: int = 6) -> dict[str, Any] | None:
     if not hint:
-        return ""
+        return None
     rel_path, line_no = hint
     safe_rel = _safe_rel_source(rel_path)
     if not safe_rel:
-        return ""
+        return None
     root_resolved = project_root().resolve()
     target = (root_resolved / safe_rel).resolve()
     if not target.is_relative_to(root_resolved) or not target.is_file():
-        return ""
+        return None
     try:
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return ""
+        return None
     if not (1 <= line_no <= len(lines)):
-        return ""
+        return None
     start = max(1, line_no - radius)
     end = min(len(lines), line_no + radius)
-    snippet = [f"{'>>>' if i == line_no else '   '} {i:4d} | {lines[i - 1]}" for i in range(start, end + 1)]
-    return f"本地源码 `{safe_rel}:{line_no}`：\n```python\n" + "\n".join(snippet) + "\n```"
+    return {
+        "path": safe_rel,
+        "line": line_no,
+        "lines": [{"num": i, "text": _redact_text(lines[i - 1]), "target": i == line_no} for i in range(start, end + 1)],
+    }
+
+
+def _read_local_source_snippet(hint: tuple[str, int] | None, radius: int = 6) -> str:
+    data = read_local_source_data(hint, radius=radius)
+    if not data:
+        return ""
+    snippet = [f"{'>>>' if x['target'] else '   '} {x['num']:4d} | {x['text']}" for x in data["lines"]]
+    return f"本地源码 `{data['path']}:{data['line']}`：\n```python\n" + "\n".join(snippet) + "\n```"
 
 
 def _find_ui_diagnostics(items: list[FailureItem]) -> list[str]:
@@ -914,6 +926,45 @@ def render_report(parsed: ParseResult, source_desc: str, *, full: bool = False) 
     return report_text, terminal_summary
 
 
+def build_analysis_snapshot(
+    parsed: ParseResult,
+    source_desc: str,
+    report_text: str,
+    *,
+    full: bool = False,
+) -> dict[str, Any]:
+    clusters = cluster_failures(parsed.failures)
+    out_clusters: list[dict[str, Any]] = []
+    for c in clusters if full else clusters[:MAX_CLUSTERS_DETAIL]:
+        rep = c.items[0]
+        src_data = read_local_source_data(rep.source_hint)
+        out_clusters.append({
+            "fingerprint": c.fingerprint,
+            "signature": _redact_text(c.signature),
+            "count": len(c.items),
+            "items": [{"name": _redact_text(x.name), "kind": x.kind, "message": _redact_text(x.message)} for x in c.items[:15]],
+            "stack": _redact_text(compact_stack(rep.body, full=full)),
+            "source": src_data,
+        })
+    return {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "source_desc": _redact_text(source_desc),
+        "format_name": parsed.format_name,
+        "stats": {
+            "total": parsed.total,
+            "passed": parsed.passed,
+            "failed": parsed.failed,
+            "errors": parsed.errors,
+            "skipped": parsed.skipped,
+            "cluster_count": len(clusters),
+            "failure_count": len(parsed.failures),
+        },
+        "clusters": out_clusters,
+        "notes": [_redact_text(n) for n in parsed.notes],
+        "markdown": report_text,
+    }
+
+
 def main(
     target: str | None = None,
     *,
@@ -933,6 +984,10 @@ def main(
         report_text, summary = render_report(parsed, source_desc, full=full)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(report_text, encoding="utf-8")
+        snap_dir = project_root() / "reports" / ".caseflow"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        snap = build_analysis_snapshot(parsed, source_desc, report_text, full=full)
+        (snap_dir / "last_analyze.json").write_text(json.dumps(snap, ensure_ascii=False, indent=2), encoding="utf-8")
         print(summary)
         print(f"[OK] 诊断包已生成：{dest}（约 {len(report_text) // 2} token）")
         return 0
