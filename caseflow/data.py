@@ -158,7 +158,11 @@ def read_cases(path: str | Path) -> list[tuple[Case, dict]]:
     p = Path(path)
     if not p.is_absolute():
         p = project_root() / p
-    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        raw_doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise ValueError(f"{p.name}：YAML 语法错误（{e}）") from None
+    data = raw_doc or {}
     rel = p.name
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError(f"{rel}：顶层须有 cases 列表")

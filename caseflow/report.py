@@ -452,13 +452,13 @@ def _build_clusters_from_analyze(
 
 
 def _collect_guard_status(root: Path) -> dict[str, Any]:
-    code, out, err = guard._git_diff(root, "HEAD")
+    code, raw_findings, err = guard.collect_findings(root, "HEAD")
     if code != 0:
         msg = (err or "").strip()
         if "not a git repository" in msg.lower() or "bad revision" in msg.lower():
             return {"status": "skip", "base": "HEAD", "findings": [], "summary": "当前目录无可用 Git 基准，已跳过断言防篡改检查"}
         return {"status": "skip", "base": "HEAD", "findings": [], "summary": analyze._redact_text(f"git diff 执行异常：{msg}")}
-    findings = [analyze._redact_text(x) for x in guard.scan_diff(out)]
+    findings = [analyze._redact_text(x) for x in raw_findings]
     if not findings:
         return {"status": "pass", "base": "HEAD", "findings": [], "summary": "已扫描 tests/ · pages/ · data/，无擅自删改断言、整文件删除或私加 skip"}
     return {"status": "blocked", "base": "HEAD", "findings": findings, "summary": f"检测到 {len(findings)} 处疑似弱化/绕过断言变更，请人工确认"}

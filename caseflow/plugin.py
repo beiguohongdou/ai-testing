@@ -103,15 +103,27 @@ def _format_captured_log(sections: list[tuple[str, str]], redact_fn, max_chars: 
     return f"{joined[:half]}\n...（已省略中间 {omitted} 字符过程日志）...\n{joined[-half:]}"
 
 
-def _record_test_report(item, rep) -> None:
-    session = getattr(item, "session", None)
-    records = getattr(session, "_caseflow_records", None)
-    if records is None:
+_ACTIVE_SESSIONS: list = []
+
+
+def _is_xdist_worker(session) -> bool:
+    return hasattr(getattr(session, "config", None), "workerinput")
+
+
+def _record_test_report(target, rep) -> None:
+    if isinstance(target, dict):
+        records = target
+        nodeid = getattr(rep, "nodeid", "")
+    else:
+        session = getattr(target, "session", None)
+        records = getattr(session, "_caseflow_records", None)
+        nodeid = getattr(rep, "nodeid", "") or getattr(target, "nodeid", "")
+    if records is None or not nodeid:
         return
     rec = records.setdefault(
-        item.nodeid,
+        nodeid,
         {
-            "nodeid": item.nodeid,
+            "nodeid": nodeid,
             "status": "passed",
             "duration_s": 0.0,
             "message": "",
@@ -121,6 +133,15 @@ def _record_test_report(item, rep) -> None:
     )
     rec["duration_s"] = round(float(rec["duration_s"]) + float(getattr(rep, "duration", 0.0) or 0.0), 4)
     _collect_captured_sections(rec, rep)
+    for prop_k, prop_v in getattr(rep, "user_properties", ()) or ():
+        if prop_k == "caseflow_ui_diag" and isinstance(prop_v, str):
+            try:
+                diag = json.loads(prop_v)
+            except ValueError:
+                continue
+            existing = {(d.get("tag"), d.get("md")) for d in rec["ui_diags"]}
+            if (diag.get("tag"), diag.get("md")) not in existing:
+                rec["ui_diags"].append(diag)
     if rep.when == "setup":
         if rep.failed:
             rec["status"] = "error"
@@ -153,6 +174,7 @@ def _record_test_report(item, rep) -> None:
 def pytest_sessionstart(session):
     session._caseflow_started_at = time.time()
     session._caseflow_records = {}
+    _ACTIVE_SESSIONS.append(session)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -160,11 +182,27 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     setattr(item, f"_caseflow_rep_{rep.when}", rep)
-    _record_test_report(item, rep)
+
+
+def pytest_runtest_logreport(report):
+    if not _ACTIVE_SESSIONS:
+        return
+    session = _ACTIVE_SESSIONS[-1]
+    if _is_xdist_worker(session):
+        return
+    records = getattr(session, "_caseflow_records", None)
+    if records is not None:
+        _record_test_report(records, report)
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
+    if _ACTIVE_SESSIONS and _ACTIVE_SESSIONS[-1] is session:
+        _ACTIVE_SESSIONS.pop()
+    elif session in _ACTIVE_SESSIONS:
+        _ACTIVE_SESSIONS.remove(session)
+    if _is_xdist_worker(session):
+        return
     if os.environ.get("CASEFLOW_MUTANT") or os.environ.get("CASEFLOW_TAPE_RECORD") or os.environ.get("CASEFLOW_TAPE_REPLAY"):
         return
     records = getattr(session, "_caseflow_records", None)
@@ -269,26 +307,35 @@ def attach_ui_diagnostics(request, page, tag: str = ""):
                 shot_rel = shot.relative_to(root).as_posix()
         except Exception as e:  # 页面已关闭等
             shot = f"截图失败：{e}"
-        dedup_failed = _dedup(failed)
-        dedup_console = _dedup(console)
-        lines = [f"# UI 失败诊断：{request.node.nodeid}", "", f"- 页面：{page.url}", f"- 截图：{shot}", "",
+        from caseflow.analyze import _redact_text
+
+        page_url = _redact_text(str(getattr(page, "url", "") or ""))
+        dedup_failed = _dedup([_redact_text(x) for x in failed])
+        dedup_console = _dedup([_redact_text(x) for x in console])
+        lines = [f"# UI 失败诊断：{request.node.nodeid}", "", f"- 页面：{page_url}", f"- 截图：{shot}", "",
                  "## 失败的接口请求（HTTP ≥ 400）", *(f"- {x}" for x in dedup_failed or ["（无）"]), "",
                  "## 前端报错", *(f"- {x}" for x in dedup_console or ["（无）"]), "",
                  "> 有失败接口 → 多半是后端 / 数据问题；只有前端报错 → 多半是前端问题；都没有 → 查定位器和等待。"]
         md_path = out / f"{name}.md"
         md_path.write_text("\n".join(lines), encoding="utf-8")
         request.node.add_report_section("call", "caseflow", f"诊断已写到 {md_path}")
+        diag_entry = {
+            "tag": tag,
+            "url": page_url,
+            "png": shot_rel,
+            "md": md_path.relative_to(root).as_posix(),
+            "failed_requests": dedup_failed,
+            "console_errors": dedup_console,
+        }
+        user_props = getattr(request.node, "user_properties", None)
+        if isinstance(user_props, list):
+            user_props.append(("caseflow_ui_diag", json.dumps(diag_entry, ensure_ascii=False)))
         session = getattr(request.node, "session", None)
         records = getattr(session, "_caseflow_records", None)
         if records is not None and request.node.nodeid in records:
-            records[request.node.nodeid].setdefault("ui_diags", []).append({
-                "tag": tag,
-                "url": str(getattr(page, "url", "") or ""),
-                "png": shot_rel,
-                "md": md_path.relative_to(root).as_posix(),
-                "failed_requests": dedup_failed,
-                "console_errors": dedup_console,
-            })
+            existing = {(d.get("tag"), d.get("md")) for d in records[request.node.nodeid].get("ui_diags", [])}
+            if (diag_entry["tag"], diag_entry["md"]) not in existing:
+                records[request.node.nodeid].setdefault("ui_diags", []).append(diag_entry)
 
     return flush
 

@@ -75,7 +75,13 @@ def code_rows(root: Path) -> list[dict]:
     rows = []
     tests = root / "tests"
     for p in sorted(tests.rglob("test_*.py")) if tests.is_dir() else []:
-        tree = ast.parse(p.read_text(encoding="utf-8"))
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+        except SyntaxError as e:
+            kind = "UI" if "ui" in p.relative_to(root).parts else "接口"
+            rows.append({"编号": "-", "标题": "测试代码语法错误", "类型": kind, "文件": str(p.relative_to(root)),
+                         "请求 / 函数": "", "预期": "", "状态": "错误", "备注": f"第 {e.lineno or '?'} 行语法错误：{e.msg}"})
+            continue
         funcs = [(None, n) for n in tree.body if isinstance(n, ast.FunctionDef)]
         for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
             funcs += [(cls.name, n) for n in cls.body if isinstance(n, ast.FunctionDef)]

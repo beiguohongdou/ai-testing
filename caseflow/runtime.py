@@ -21,7 +21,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
 import requests
 
@@ -391,6 +391,9 @@ def _mutate(resp: Resp, name: str) -> None:
 
 # ---------------------------------------------------------------- 客户端
 
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
 def _host_blocked(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
     allow = setting("safety", "allow_hosts", default=[]) or []
@@ -398,6 +401,30 @@ def _host_blocked(url: str) -> bool:
         return not any(fnmatch.fnmatch(host, str(pat).lower()) for pat in allow)
     words = {w.lower() for w in setting("safety", "block_host_words", default=[])}
     return bool(words & set(re.split(r"[.\-]", host)))
+
+
+def _next_redirect_method(status_code: int, method: str) -> str:
+    m = (method or "GET").upper()
+    if status_code == 303 and m != "HEAD":
+        return "GET"
+    if status_code in (301, 302) and m == "POST":
+        return "GET"
+    return m
+
+
+def _check_redirect_safety(resp: requests.Response, *args, **kwargs) -> None:
+    if not getattr(resp, "is_redirect", False):
+        return
+    loc = (resp.headers or {}).get("Location", "")
+    if not loc:
+        return
+    target_url = urljoin(resp.url, loc)
+    req_method = getattr(resp.request, "method", None) or "GET"
+    next_method = _next_redirect_method(resp.status_code, req_method)
+    if next_method not in _SAFE_METHODS and _host_blocked(target_url) and not env("CASEFLOW_ALLOW_PROD"):
+        raise ConfigError(
+            f"拒绝跟随重定向向疑似生产环境发 {next_method} 请求：{urlparse(target_url).hostname}（确需放行设 CASEFLOW_ALLOW_PROD=1）"
+        )
 
 
 _TAPE_SEQ: dict[str, int] = {}
@@ -475,6 +502,7 @@ class Client:
         self.timeout = setting("api", "timeout", default=15)
         self.envelope = setting("api", "envelope")
         self.session = requests.Session()
+        self.session.hooks["response"].append(_check_redirect_safety)
         self.session.headers.update({k: str(v) for k, v in (setting("api", "headers", default={}) or {}).items()})
         hook = setting("api", "hook")
         self._hook = None
@@ -486,12 +514,12 @@ class Client:
             self.login(role)
 
     def url(self, path: str) -> str:
-        return path if path.startswith(("http://", "https://")) else self.base + "/" + path.lstrip("/")
+        return path if path.lower().startswith(("http://", "https://")) else self.base + "/" + path.lstrip("/")
 
     def request(self, method: str, path: str, _kind: str = "step", **kw) -> Resp:
         method = method.upper()
         url = self.url(path)
-        if method != "GET" and _host_blocked(url) and not env("CASEFLOW_ALLOW_PROD"):
+        if method not in _SAFE_METHODS and _host_blocked(url) and not env("CASEFLOW_ALLOW_PROD"):
             raise ConfigError(f"拒绝向疑似生产环境发 {method} 请求：{urlparse(url).hostname}（确需放行设 CASEFLOW_ALLOW_PROD=1）")
         kw.setdefault("timeout", self.timeout)
         if self._hook:

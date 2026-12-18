@@ -65,56 +65,61 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("selftest", help="框架自检（离线）")
 
     a = ap.parse_args(argv)
-    if a.cmd == "init":
-        from caseflow.scaffold import init
-        return init(a.target)
-    if a.cmd == "auth":
-        from caseflow.ui import capture_auth
-        print(f"[OK] 登录态已保存：{capture_auth(a.url, a.name)}")
-        return 0
-    if a.cmd == "dom":
-        if a.interactive:
-            if not a.url:
-                ap.error("dom -i 需要起始 url")
-            from caseflow.ui import capture_dom_interactive
-            saved = capture_dom_interactive(a.url, a.auth, a.selector, a.out or "reports/dom")
-            print(f"[OK] 共保存 {len(saved)} 个页面 DOM")
+    from caseflow.config import ConfigError
+    try:
+        if a.cmd == "init":
+            from caseflow.scaffold import init
+            return init(a.target)
+        if a.cmd == "auth":
+            from caseflow.ui import capture_auth
+            print(f"[OK] 登录态已保存：{capture_auth(a.url, a.name)}")
             return 0
-        if not (a.url or a.file):
-            ap.error("dom 需要 url 或 --file")
-        from caseflow.ui import extract_dom
-        text = extract_dom(a.url, a.auth, a.selector, a.file, a.wait)
-        if a.out:
-            Path(a.out).write_text(text, encoding="utf-8")
-            print(f"[OK] 已写到 {a.out}（约 {len(text) // 2} token）")
-        else:
-            print(text)
-        return 0
-    if a.cmd == "export":
-        from caseflow.export import main as export
-        return export()
-    if a.cmd == "report":
-        from caseflow.report import main as report
-        return report(
-            a.out,
-            log_target=a.log,
-            latest=a.latest,
-            auth=a.auth,
-            embed_images=not a.no_embed_images,
-            open_browser=a.open,
-        )
-    if a.cmd == "analyze":
-        from caseflow.analyze import main as analyze
-        return analyze(a.target, latest=a.latest, auth=a.auth, out=a.out, full=a.full)
-    if a.cmd == "mutate":
-        from caseflow.mutate import main as mutate
-        return mutate(a.targets, observe=a.observe, changed=a.changed)
-    if a.cmd == "guard":
-        from caseflow.guard import main as guard
-        return guard(base=a.base, allow=a.allow)
-    if a.cmd == "skill":
-        from caseflow.skill import install_skill
-        return install_skill(cursor=a.cursor, agents=a.agents, print_only=a.print_only, target=a.target)
+        if a.cmd == "dom":
+            if a.interactive:
+                if not a.url:
+                    ap.error("dom -i 需要起始 url")
+                from caseflow.ui import capture_dom_interactive
+                saved = capture_dom_interactive(a.url, a.auth, a.selector, a.out or "reports/dom")
+                print(f"[OK] 共保存 {len(saved)} 个页面 DOM")
+                return 0
+            if not (a.url or a.file):
+                ap.error("dom 需要 url 或 --file")
+            from caseflow.ui import extract_dom
+            text = extract_dom(a.url, a.auth, a.selector, a.file, a.wait)
+            if a.out:
+                Path(a.out).write_text(text, encoding="utf-8")
+                print(f"[OK] 已写到 {a.out}（约 {len(text) // 2} token）")
+            else:
+                print(text)
+            return 0
+        if a.cmd == "export":
+            from caseflow.export import main as export
+            return export()
+        if a.cmd == "report":
+            from caseflow.report import main as report
+            return report(
+                a.out,
+                log_target=a.log,
+                latest=a.latest,
+                auth=a.auth,
+                embed_images=not a.no_embed_images,
+                open_browser=a.open,
+            )
+        if a.cmd == "analyze":
+            from caseflow.analyze import main as analyze
+            return analyze(a.target, latest=a.latest, auth=a.auth, out=a.out, full=a.full)
+        if a.cmd == "mutate":
+            from caseflow.mutate import main as mutate
+            return mutate(a.targets, observe=a.observe, changed=a.changed)
+        if a.cmd == "guard":
+            from caseflow.guard import main as guard
+            return guard(base=a.base, allow=a.allow)
+        if a.cmd == "skill":
+            from caseflow.skill import install_skill
+            return install_skill(cursor=a.cursor, agents=a.agents, print_only=a.print_only, target=a.target)
+    except ConfigError as e:
+        print(f"[FAIL] {e}", file=sys.stderr)
+        return 1
     if a.cmd == "selftest":
         import os
         tests = Path(__file__).parent / "tests"

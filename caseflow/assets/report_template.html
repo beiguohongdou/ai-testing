@@ -1148,7 +1148,7 @@
 
       const apiN = cases.filter(c => c.kind === '接口').length;
       const uiN = cases.filter(c => c.kind === 'UI').length;
-      const failN = cases.filter(c => c.run_status === 'failed' || c.run_status === 'error').length;
+      const failN = cases.filter(c => c.run_status === 'failed' || c.run_status === 'error' || c.static_status === '错误').length;
       const xfailN = cases.filter(c => c.run_status === 'xfailed' || String(c.static_status).includes('xfail')).length;
       const weakN = cases.filter(c => c.weak_mutants && c.weak_mutants.length).length;
 
@@ -1170,7 +1170,8 @@
       }
 
       document.getElementById('case-tbody').innerHTML = cases.map(c => {
-        const isFail = c.run_status === 'failed' || c.run_status === 'error';
+        const isStaticErr = c.static_status === '错误';
+        const isFail = c.run_status === 'failed' || c.run_status === 'error' || isStaticErr;
         const isXfail = c.run_status === 'xfailed' || String(c.static_status).includes('xfail');
         const isWeak = c.weak_mutants && c.weak_mutants.length > 0;
         const tags = [isFail ? '失败' : '', isXfail ? 'xfail' : '', isWeak ? 'weak' : ''].filter(Boolean).join(' ');
@@ -1179,7 +1180,7 @@
         if (c.run_status === 'passed') {
           stHtml = isWeak ? '<span class="badge warn">通过 · WEAK</span>' : '<span class="badge pass">通过</span>';
         } else if (isFail) {
-          stHtml = `<span class="badge fail">${c.run_status === 'error' ? '错误' : '本次失败'}</span>`;
+          stHtml = `<span class="badge fail">${(c.run_status === 'error' || (!c.run_status && isStaticErr)) ? '错误' : '本次失败'}</span>`;
         } else if (c.run_status === 'xfailed') {
           stHtml = '<span class="badge warn">已知缺陷</span>';
         } else if (c.run_status === 'skipped') {

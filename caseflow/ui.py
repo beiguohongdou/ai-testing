@@ -12,7 +12,15 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from caseflow.config import project_root, setting
+from caseflow.config import ConfigError, project_root, setting
+
+
+def _require_playwright():
+    try:
+        from playwright.sync_api import sync_playwright
+        return sync_playwright
+    except ModuleNotFoundError:
+        raise ConfigError('当前环境未安装 Playwright UI 依赖，请先运行：pip install "caseflow[ui]" && playwright install chromium') from None
 
 # 只收集能交互 / 能断言的元素；输出给 AI 的每一行都是一个候选定位器
 _COLLECT_JS = r"""
@@ -163,7 +171,7 @@ def auth_path(name: str = "user") -> Path:
 
 def capture_auth(url: str, name: str = "user") -> Path:
     """打开有界面的浏览器，你手动登录（含验证码），回到终端按回车，保存登录态到 .auth/<name>.json。"""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = _require_playwright()
 
     out = auth_path(name)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +189,7 @@ def capture_auth(url: str, name: str = "user") -> Path:
 def extract_dom(url: str | None = None, auth: str | None = None, selector: str = "body",
                 html_file: str | None = None, wait: str | None = None) -> str:
     """打开页面（可带登录态）并输出瘦身 DOM。html_file 用于离线页面。"""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = _require_playwright()
 
     with sync_playwright() as p:
         browser = _launch(p, headless=True)
@@ -207,7 +215,7 @@ def _format_dom_doc(text: str, note: str = "") -> str:
 def capture_dom_interactive(url: str, auth: str | None = None, selector: str = "body",
                             out_dir: str = "reports/dom") -> list[Path]:
     """打开有界面浏览器，手动走完上游业务操作（如登录 → 加购 → 打开弹窗）再抓取当前页瘦身 DOM，输入 q 结束。"""
-    from playwright.sync_api import sync_playwright
+    sync_playwright = _require_playwright()
 
     dest = Path(out_dir)
     if not dest.is_absolute():

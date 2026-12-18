@@ -423,6 +423,7 @@ cases:
 # ---------------------------------------------------------------- UI & plugin
 
 def test_extract_dom_filters_hidden_and_dynamic_ids(tmp_path):
+    pytest.importorskip("playwright.sync_api")
     html = tmp_path / "sample.html"
     html.write_text(
         """<!doctype html><html><head><title>下单页</title></head><body>
@@ -461,6 +462,8 @@ def _browser_args() -> list[str]:
 
 
 def test_ui_plugin_saves_failure_diagnostics(demo_proj, mock_srv):
+    pytest.importorskip("playwright.sync_api")
+    pytest.importorskip("pytest_playwright")
     root, _, url = demo_proj
     _, _ = mock_srv
     (root / "conftest.py").write_text('pytest_plugins = ["caseflow.plugin"]\n', encoding="utf-8")
@@ -1547,3 +1550,238 @@ def test_report_stale_analyze_suppressed_and_mutate_baseline_failed(demo_proj):
     )
     payload_newer = report.build_report_payload(root, root / "reports" / "index.html")
     assert len(payload_newer["clusters"]) == 1 and payload_newer["clusters"][0]["fingerprint"] == "new9999999"
+
+
+def test_prod_redirect_and_uppercase_url_safety(demo_proj):
+    import http.server
+    import threading
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            code = 302 if self.path.endswith("/302") else 307
+            self.send_response(code)
+            self.send_header("Location", "http://prod.internal.invalid:9/danger")
+            self.end_headers()
+
+        def do_DELETE(self):
+            self.send_response(302)
+            self.send_header("Location", "http://prod.internal.invalid:9/danger")
+            self.end_headers()
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    redir_base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        c = runtime.client(None)
+        # 1. 大写 HTTPS:// 协议头不会被误拼成相对路径，而是直接被生产锁拦截
+        with pytest.raises(config.ConfigError, match="拒绝向疑似生产环境发 POST 请求：prod.example.com"):
+            c.post("HTTPS://PROD.example.com/api/orders")
+
+        # 2. POST 遇到 307 保方法重定向跳往生产域名 -> 在发出下一跳前被拦截
+        with pytest.raises(config.ConfigError, match="拒绝跟随重定向向疑似生产环境发 POST 请求：prod.internal.invalid"):
+            c.post(f"{redir_base}/307")
+
+        # 3. DELETE 遇到 302（requests 仍保持 DELETE 方法）跳往生产域名 -> 被拦截
+        with pytest.raises(config.ConfigError, match="拒绝跟随重定向向疑似生产环境发 DELETE 请求：prod.internal.invalid"):
+            c.delete(f"{redir_base}/302")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_resilience_missing_pw_broken_syntax_multiline_guard_and_xdist(demo_proj, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from caseflow import cli, plugin
+
+    root, _, _ = demo_proj
+
+    # 1. 未安装 Playwright 时 CLI 给出友好提示并返回 1（不抛 ModuleNotFoundError）
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "playwright", None)
+        m.setitem(sys.modules, "playwright.sync_api", None)
+        assert cli.main(["dom", "http://example.com"]) == 1
+        err_out = capsys.readouterr().err
+        assert 'caseflow[ui]' in err_out and "Traceback" not in err_out
+
+    # 2. 半成品 YAML 语法错误 + 半成品 Python SyntaxError 下 export 与 report 均不崩溃
+    (root / "data").mkdir(exist_ok=True)
+    (root / "data" / "broken.yaml").write_text("cases:\n  - id: [unclosed\n", encoding="utf-8")
+    (root / "tests" / "api").mkdir(parents=True, exist_ok=True)
+    (root / "tests" / "api" / "test_half.py").write_text("def test_half(:\n    pass\n", encoding="utf-8")
+    assert export.main() == 1
+    capsys.readouterr()
+    md_txt = (root / "reports" / "用例表.md").read_text(encoding="utf-8")
+    assert "数据文件格式错误" in md_txt and "测试代码语法错误" in md_txt
+    assert report.main() == 0
+    capsys.readouterr()
+    assert (root / "reports" / "index.html").is_file()
+    (root / "data" / "broken.yaml").unlink()
+    (root / "tests" / "api" / "test_half.py").unlink()
+
+    # 3. 中文文件名 + 多行括号断言仅篡改括号内条件时，guard 能精准拦截且单行删改不重复报警
+    cn_test = root / "tests" / "api" / "test_订单.py"
+    cn_test.write_text(
+        "def test_order_cn():\n"
+        "    assert 2 == 2\n"
+        "    assert (\n"
+        "        1 + 1 == 2\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+    # 仅篡改多行断言括号内部条件，并同时改掉单行断言（验证多行能抓到、单行不重复报 2 次）
+    cn_test.write_text(
+        "def test_order_cn():\n"
+        "    assert (\n"
+        "        True\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    rc, findings, _ = guard.collect_findings(root, "HEAD")
+    assert rc == 0
+    assert len(findings) == 2
+    assert any("test_订单.py" in f and "assert 2 == 2" in f for f in findings)
+    assert any("test_订单.py" in f and "删除/修改多行断言" in f and "assert 1 + 1 == 2" in f for f in findings)
+
+    # 4. pytest-xdist 多进程模拟：workerinput 子进程不覆盖快照，主进程通过 logreport 汇总全部记录与 ui_diags
+    snap_path = root / "reports" / ".caseflow" / "last_run.json"
+    if snap_path.exists():
+        snap_path.unlink()
+
+    ctrl_session = SimpleNamespace(config=SimpleNamespace())
+    plugin.pytest_sessionstart(ctrl_session)
+    rep1 = SimpleNamespace(nodeid="tests/api/test_a.py::test_w0", when="call", duration=0.1, failed=False, skipped=False, sections=[], user_properties=[])
+    diag_json = json.dumps({"tag": "user_1", "url": "http://localhost/p", "png": "reports/ui/a.png", "md": "reports/ui/a.md", "failed_requests": [], "console_errors": ["[error] boom"]})
+    rep2_call = SimpleNamespace(nodeid="tests/ui/test_b.py::test_w1", when="call", duration=0.2, failed=True, skipped=False, longreprtext="AssertionError: ui fail", sections=[], user_properties=[])
+    rep2_td = SimpleNamespace(nodeid="tests/ui/test_b.py::test_w1", when="teardown", duration=0.05, failed=False, skipped=False, sections=[], user_properties=[("caseflow_ui_diag", diag_json)])
+    plugin.pytest_runtest_logreport(rep1)
+    plugin.pytest_runtest_logreport(rep2_call)
+    plugin.pytest_runtest_logreport(rep2_td)
+    plugin.pytest_sessionfinish(ctrl_session, 1)
+
+    # 随后一个带 workerinput 的 xdist 子进程结束，不应覆盖主进程刚写好的快照
+    worker_session = SimpleNamespace(config=SimpleNamespace(workerinput={"workerid": "gw0"}))
+    plugin.pytest_sessionstart(worker_session)
+    worker_session._caseflow_records["only_one"] = {"nodeid": "only_one", "status": "passed", "duration_s": 0.1}
+    plugin.pytest_sessionfinish(worker_session, 0)
+
+    saved = json.loads(snap_path.read_text(encoding="utf-8"))
+    assert saved["summary"]["total"] == 2 and saved["summary"]["passed"] == 1 and saved["summary"]["failed"] == 1
+    ui_rec = next(t for t in saved["tests"] if t["nodeid"] == "tests/ui/test_b.py::test_w1")
+    assert len(ui_rec["ui_diags"]) == 1 and ui_rec["ui_diags"][0]["tag"] == "user_1"
+
+
+def test_ui_diag_redaction_and_guard_monorepo_assign_docstring_dedup(demo_proj, tmp_path):
+    from types import SimpleNamespace
+    from caseflow import plugin
+
+    root, _, _ = demo_proj
+
+    # 1. attach_ui_diagnostics.flush() 写入 reports/ui/*.md 与 user_properties（--junitxml）时从源头脱敏
+    listeners: dict[str, list] = {}
+
+    class _FakePage:
+        url = "http://localhost:4200/orders?token=secret_url_tok_111"
+
+        def on(self, evt, cb):
+            listeners.setdefault(evt, []).append(cb)
+
+        def screenshot(self, path, full_page=True):
+            Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    fake_node = SimpleNamespace(
+        nodeid="tests/ui/test_sec.py::test_ui_redact",
+        _caseflow_rep_call=SimpleNamespace(failed=True),
+        user_properties=[],
+        session=SimpleNamespace(_caseflow_records={}),
+        add_report_section=lambda *a: None,
+    )
+    fake_page = _FakePage()
+    flush = plugin.attach_ui_diagnostics(SimpleNamespace(node=fake_node), fake_page, tag="u1")
+
+    for cb in listeners.get("console", []):
+        cb(SimpleNamespace(type="error", text="Auth error Bearer secret_console_jwt_222"))
+    for cb in listeners.get("response", []):
+        cb(SimpleNamespace(status=401, request=SimpleNamespace(method="GET"), url="http://localhost:8091/api/me?token=secret_req_tok_333"))
+
+    flush()
+
+    assert len(fake_node.user_properties) == 1
+    prop_k, prop_v = fake_node.user_properties[0]
+    assert prop_k == "caseflow_ui_diag"
+    for sec in ("secret_url_tok_111", "secret_console_jwt_222", "secret_req_tok_333"):
+        assert sec not in prop_v
+    assert "<REDACTED>" in prop_v
+
+    ui_md = next((root / "reports" / "ui").glob("*u1.md")).read_text(encoding="utf-8")
+    for sec in ("secret_url_tok_111", "secret_console_jwt_222", "secret_req_tok_333"):
+        assert sec not in ui_md
+    assert "<REDACTED>" in ui_md
+
+    # 2. Monorepo 子目录项目 + 赋值多行链式断言（含 .expect_status）+ docstring 含 assert 不误报 + 次行删改不重报
+    mono = tmp_path / "monorepo"
+    subproj = mono / "qa" / "subproj"
+    (subproj / "tests" / "api").mkdir(parents=True)
+    (subproj / "caseflow.yaml").write_text("api:\n  base_url: http://127.0.0.1:9\n", encoding="utf-8")
+    flow_py = subproj / "tests" / "api" / "test_flow.py"
+    flow_py.write_text(
+        'def test_create_order(api):\n'
+        '    """TC-01 Verify assert and expect(x) behavior in docstring v1"""\n'
+        '    created = (\n'
+        '        api.post("/orders")\n'
+        '        .expect_status(201)\n'
+        '        .expect(\n'
+        '            "data.status",\n'
+        '            eq="CREATED",\n'
+        '        )\n'
+        '    )\n'
+        '    other = (\n'
+        '        api.get("/orders/1")\n'
+        '        .expect_status(200)\n'
+        '        .expect_ok()\n'
+        '    )\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init"], cwd=mono, check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=mono, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "init"], cwd=mono, check=True, capture_output=True)
+
+    # 2a. 仅修改含 assert / expect(x) 的 docstring -> 0 误报
+    flow_py.write_text(
+        flow_py.read_text(encoding="utf-8").replace("docstring v1", "docstring v2 updated"),
+        encoding="utf-8",
+    )
+    rc, findings, _ = guard.collect_findings(subproj, "HEAD")
+    assert rc == 0 and findings == []
+
+    # 2b. 篡改赋值多行链式调用内部参数（eq="CREATED" -> exists=True），并删掉另一条链式调用的次行 .expect_status(200)
+    flow_py.write_text(
+        'def test_create_order(api):\n'
+        '    """TC-01 Verify assert and expect(x) behavior in docstring v2 updated"""\n'
+        '    created = (\n'
+        '        api.post("/orders")\n'
+        '        .expect_status(201)\n'
+        '        .expect(\n'
+        '            "data.status",\n'
+        '            exists=True,\n'
+        '        )\n'
+        '    )\n'
+        '    other = (\n'
+        '        api.get("/orders/1")\n'
+        '        .expect_ok()\n'
+        '    )\n',
+        encoding="utf-8",
+    )
+    rc, findings, _ = guard.collect_findings(subproj, "HEAD")
+    assert rc == 0
+    # 应恰好检出 2 条：1 条来自 scan_diff 的 `.expect_status(200)`（不重报），1 条来自 AST 的多行 `created` 链式断言弱化
+    assert len(findings) == 2, f"unexpected findings: {findings}"
+    assert any("删除/修改断言 -> .expect_status(200)" in f for f in findings)
+    assert any("删除/修改多行断言" in f and "CREATED" in f for f in findings)
